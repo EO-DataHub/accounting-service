@@ -12,8 +12,9 @@ _Avoid_: Funds, wallet
 
 **Allowance**:
 How far below zero the platform lets a workspace's balance go, in credits. Never negative; zero
-means none. An allowance override may instead be unlimited, and a workspace with an unlimited
-allowance is never overdrawn. The default allowance may not be unlimited.
+means none, and a workspace with a zero allowance goes straight from in credit to overdrawn. An
+allowance override may instead be unlimited, and a workspace with an unlimited allowance is never
+overdrawn. The default allowance may not be unlimited.
 _Avoid_: Limit, overdraft limit, credit limit, budget
 
 **Default allowance**:
@@ -25,18 +26,30 @@ _Avoid_: Platform limit, budget policy
 An allowance set for one workspace, replacing the default allowance for it.
 _Avoid_: Workspace budget, custom limit
 
-**Overdrawn**:
-A workspace whose balance is below the negative of its allowance. Sitting exactly at that line is
-not overdrawn.
-_Avoid_: Over budget, in breach, negative (a negative balance within the allowance is not
-overdrawn)
+**Credit status**:
+Where a workspace's balance stands against zero and its allowance: in credit, in allowance or
+overdrawn. A workspace has exactly one credit status at a time.
+_Avoid_: Budget status, account state
 
 **In credit**:
-A workspace that is not overdrawn. A negative balance within the allowance is still in credit.
-_Avoid_: Recovered, solvent
+A workspace whose balance is zero or more.
+_Avoid_: Recovered, solvent, not overdrawn (a workspace in allowance is not overdrawn either)
+
+**In allowance**:
+A workspace whose balance is below zero but not past its allowance: at or above the negative of
+its allowance. With an unlimited allowance, every negative balance is in allowance. Its users
+should top up before it becomes overdrawn.
+_Avoid_: Low balance, warning, near limit
+
+**Overdrawn**:
+A workspace whose balance is below the negative of its allowance. Sitting exactly at that line is
+in allowance, not overdrawn.
+_Avoid_: Over budget, in breach, negative (a negative balance within the allowance is in
+allowance)
 
 **Credit status transition**:
-A workspace moving from in credit to overdrawn, or back. Every transition is announced.
+A workspace moving from one credit status to another. Every transition is announced, with the
+status it left and the status it entered.
 _Avoid_: Breach, alert, notification
 
 **Suspended**:

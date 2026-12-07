@@ -2,15 +2,17 @@
 status: proposed
 date: 2026-10-28
 amends: D4 and D9 in eodhp-guide credits-ledger-design-decisions.md
+amended: 2026-12-07, three credit statuses and `previous_status` (eodhp-sparkgeo-pm#219)
 ---
 
 # Credit status transitions are published through an outbox
 
-A workspace is in credit or overdrawn. The service works out the status again whenever either
-input changes: the balance, through any ledger write, or the allowance, through any set or
-removal. It publishes only the transitions, on the `workspace-credit-status-transitions` topic.
-Each message states the status entered, not the event that caused it. Delivery is at least once,
-and each workspace's messages arrive in order.
+A workspace is in credit, in allowance or overdrawn. The service works out the status again
+whenever either input changes: the balance, through any ledger write, or the allowance, through
+any set or removal. It publishes only the transitions, on the
+`workspace-credit-status-transitions` topic. Each message states the status entered and the
+status left, not the event that caused it. Delivery is at least once, and each workspace's
+messages arrive in order.
 
 The notification is the only control (D4), so a lost message is the worst failure. The
 transition row is therefore written in the same database transaction as the change that caused
@@ -45,6 +47,10 @@ of it.
   nobody is building a consumer is no longer true.
 - The API and `billing-admin` hold no Pulsar producer. Their transitions wait for the ingester's
   next poll, so the ingester must be running for any transition to reach the topic.
+- Each message carries `previous_status` as well as `status`. With three statuses, a consumer
+  needs both to tell "just went below zero" (`in_credit` to `in_allowance`) from "partly topped
+  up" (`overdrawn` to `in_allowance`). Carrying both means it can tell them apart without keeping
+  its own state. The transition row stores `previous_status`, so a re-send repeats it.
 - Consumers deduplicate on the message `uuid`, and mark a `uuid` as seen only after acting on it.
 - A consumer logs a `status` it does not recognise as an error and ignores it. Once the consumer
   is updated, `billing-admin resend-status` repeats the latest transition with its original
