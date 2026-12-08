@@ -4,7 +4,7 @@ annotations, so `cls.sku == sku` types as a `bool` rather than as a SQL expressi
 
 import logging
 import uuid
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 from enum import StrEnum
@@ -49,6 +49,7 @@ from sqlmodel import Relationship, SQLModel, col
 from accounting_service.allowance import EffectiveAllowance, OverrideChange, OverrideChangeKind, effective_allowance
 from accounting_service.configuration import ConfiguredItem
 from accounting_service.consumption import ConsumptionWindow, RateSample, estimate_consumption
+from accounting_service.credit_status import INITIAL_STATUS, CreditStatus, credit_status
 from accounting_service.pricing import ConfiguredPolicy, PolicyFingerprint, PricedUsage, RateCard
 from accounting_service.timestamps import as_naive_utc, as_utc, datetime_default_to_utc
 
@@ -1478,10 +1479,13 @@ class CreditLedgerTransaction(SQLModel, table=True):
             unique=True,
             postgresql_where=text("correction_batch_id IS NULL AND transaction_type = 'debit'"),
         ),
+        # Covering, so a workspace's balance is an index-only scan: settle_credit_status reads
+        # it on every debit (T16).
         Index(
             "credit_ledger_workspace_recorded_index",
             "workspace",
             "recorded_at",
+            postgresql_include=["credits"],
         ),
         # A debit is priced, so it has a policy and a category. Stated as a rule about debits
         # rather than as an equivalence with "is a grant", because a reversal of a debit carries
@@ -1815,6 +1819,105 @@ class CreditBalanceSnapshot(SQLModel, table=True):
             .scalars()
             .first()
         )
+
+
+class CreditStatusTransition(SQLModel, table=True):
+    """One change of a workspace's credit status, and the outbox row that announces it.
+
+    Append-only. The latest row for a workspace is its current status, so the database holds no
+    second copy of it (ADR 0002). Written by `settle_credit_status` in the same transaction as
+    the change that caused it, with `published_at` empty until the relay sends it.
+    """
+
+    __tablename__ = "credit_status_transition"  # pyright: ignore[reportAssignmentType]
+
+    uuid: UUID = SQLModelField(default_factory=uuid4, primary_key=True)
+    workspace: str
+    status: CreditStatus = pg_enum(CreditStatus, "credit_status")
+    previous_status: CreditStatus = pg_enum(CreditStatus, "credit_status")
+    # The balance and allowance the status was worked out from. The allowance is null when it
+    # was unlimited.
+    balance: Decimal
+    allowance: Decimal | None = SQLModelField(default=None)
+    # clock_timestamp(), as on the allowance histories. Transitions for one workspace are
+    # recorded under its advisory lock, so they cannot tie with each other.
+    recorded_at: datetime = aware_timestamp(default=func.clock_timestamp())
+    published_at: datetime | None = SQLModelField(
+        default=None,
+        sa_type=TIMESTAMP(timezone=True),  # pyright: ignore[reportArgumentType]
+    )
+
+    __table_args__ = (
+        Index("credit_status_transition_workspace_recorded_index", "workspace", "recorded_at"),
+        CheckConstraint("status <> previous_status", name="is_a_change"),
+        CheckConstraint("allowance >= 0", name="allowance_is_not_negative"),
+    )
+
+    @property
+    def at(self) -> datetime:
+        """When the service recorded the transition: the message contract's `at`."""
+        return as_utc(self.recorded_at)
+
+    @classmethod
+    def latest(cls, session: Session, workspace: str) -> Self | None:
+        return session.execute(
+            select(cls).where(col(cls.workspace) == workspace).order_by(col(cls.recorded_at).desc()).limit(1)
+        ).scalar_one_or_none()
+
+
+# Namespaces the per-workspace advisory lock, so it cannot collide with another feature's
+# advisory locks. PostgreSQL's two-key form takes two int4s; the second is hashtext(workspace).
+# Two workspaces whose names hash alike share a lock, which serialises them needlessly but
+# safely.
+_CREDIT_STATUS_LOCK = 0x7416
+
+
+def settle_credit_status(session: Session, workspaces: Iterable[str]) -> None:
+    """Record a transition for each workspace whose credit status has changed. Does not commit.
+
+    Every writer of a balance or an allowance calls this before it commits, passing each
+    workspace it touched (ADR 0003).
+
+    The per-workspace advisory lock is held until the transaction ends. It is taken before the
+    balance and the latest status are read, so under READ COMMITTED a second writer waits for
+    the first to commit and then reads what it wrote: two transactions that together cross a
+    line record exactly one transition (S12). Workspaces are locked in sorted order, so two
+    writers that touch the same workspaces cannot deadlock.
+    """
+    for workspace in sorted(set(workspaces)):
+        session.execute(select(func.pg_advisory_xact_lock(_CREDIT_STATUS_LOCK, func.hashtext(workspace))))
+
+        balance = CreditLedgerTransaction.balance(session, workspace)
+        allowance = AllowanceOverrideChange.effective(session, workspace).allowance
+        status = credit_status(balance, allowance)
+
+        latest = CreditStatusTransition.latest(session, workspace)
+        previous = latest.status if latest is not None else INITIAL_STATUS
+
+        if status != previous:
+            session.add(
+                CreditStatusTransition(
+                    workspace=workspace,
+                    status=status,
+                    previous_status=previous,
+                    balance=balance,
+                    allowance=allowance,
+                )
+            )
+            session.flush()
+
+
+def credit_status_transitions(session: Session, workspace: str) -> Sequence[CreditStatusTransition]:
+    """Every transition recorded for the workspace, oldest first."""
+    return (
+        session.execute(
+            select(CreditStatusTransition)
+            .where(col(CreditStatusTransition.workspace) == workspace)
+            .order_by(col(CreditStatusTransition.recorded_at))
+        )
+        .scalars()
+        .all()
+    )
 
 
 class WorkspaceSummary(NamedTuple):

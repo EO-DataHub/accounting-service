@@ -126,8 +126,10 @@ are proposals. A change to a name is a change to this plan.
 | `billing-admin clear-allowance WORKSPACE --reason` | CLI | Removes an override |
 | `billing-admin allowance WORKSPACE` | CLI | Prints the effective allowance and every change, newest first, with actor, time and reason. `--default` for the default |
 | `billing-admin settle` | CLI | Works out every known workspace's status. Prints the transitions it would record. Writes only with `--commit` |
-| `billing-admin credit-status WORKSPACE` | CLI | Prints the workspace's transitions, newest first, with `previous_status`, `status` and `published_at` |
-| `settle_credit_status(session, workspaces)` | Python | Records any transitions for the given workspaces. Does not commit (ADR 0003) |
+| `billing-admin credit-status WORKSPACE` | CLI | Prints the workspace's transitions, newest first, with `previous_status`, `status`, `balance`, `allowance` and `published_at`. An unpublished transition shows `unpublished`. A workspace with no transition prints that it has none and exits 0. A printer over `credit_status_transitions` |
+| `settle_credit_status(session, workspaces)` | Python | In `accounting_service.models`. Records any transitions for the given workspace names. Does not commit (ADR 0003) |
+| `credit_status_transitions(session, workspace)` | Python | In `accounting_service.models`. The workspace's recorded transitions, oldest first. Each carries the message contract's fields (`uuid`, `workspace`, `status`, `previous_status`, `balance`, `allowance`, `at`), with `balance` and `allowance` as `Decimal` and `allowance` `None` when unlimited, plus `published_at`, `None` until the relay sends it. Tests assert on this rather than on the command's text |
+| `credit_status(balance, allowance)` | Python | In `accounting_service.credit_status`. The pure rule in Behaviour: the status for a balance and an allowance, `None` meaning unlimited |
 | `TransitionRelay.tick(session, producer)` | Python | Sends unpublished transitions and marks them published. The ingester calls it on a timer |
 | `TRANSITION_RELAY_INTERVAL` | Setting | Seconds between relay ticks. Default 5 |
 | `PULSAR_TOPIC_CREDIT_STATUS_TRANSITIONS` | Setting | The topic the relay sends to. Default `workspace-credit-status-transitions`. One topic, not a list: unlike the topics the ingester reads, a producer has one destination |
@@ -192,13 +194,18 @@ for other authorisation failures, which is 401 today.
   allowance, records a transition: an ingested billing event, `billing-admin grant`,
   `billing-admin recharge`, the allowance endpoints and the allowance commands. The allowance
   writers can only cross the allowance (S5).
-- **S11.** `billing-admin recharge` records at most one transition per workspace per run, even
-  when it writes many debits for that workspace. The transition goes from the status before the
-  run to the status after it, even if the run crossed more than one line.
+- **S11.** `billing-admin recharge` records at most one transition per workspace per committed
+  batch, even when the batch holds many debits for that workspace. The transition goes from the
+  status before the batch to the status after it, even if the batch crossed more than one line.
+  Each batch settles before it commits (ADR 0003), so a run that stops part-way leaves no
+  committed debit unannounced. A run of several batches can therefore record several
+  transitions for one workspace, one per batch at most.
 - **S12.** Two concurrent transactions on one workspace, which together take it across zero or
   across its allowance, record exactly one transition. *PostgreSQL only: an integration test.*
 - **S13.** `billing-admin credit-status` lists every transition recorded for the workspace,
-  newest first, with its previous status, its status, and whether and when it was published.
+  newest first, with its previous status, its status, its balance and allowance, and whether and
+  when it was published. `credit_status_transitions` returns the same transitions, oldest
+  first.
 - **S14.** A workspace with an unlimited override records no transition to `overdrawn`, whatever
   its balance. Below zero it is in allowance. Setting an overdrawn workspace's override to
   unlimited records a transition to `in_allowance` with `allowance: null`.
@@ -275,7 +282,13 @@ clean.
 3. **Credit status.** Transition table with `previous_status` and `published_at`,
    `settle_credit_status` with the per-workspace advisory lock, and the covering index
    `(workspace, recorded_at) INCLUDE (credits)` on the ledger. Call it from the ingester, `grant`
-   and `recharge`. Add `billing-admin credit-status`. *Criteria: S1–S4, S8–S13, S15, S16.*
+   and `recharge`. Add `credit_status_transitions` and `billing-admin credit-status`. The pure
+   rule goes in `accounting_service/credit_status.py`, and the session code in `models.py`
+   beside the tables, as CLAUDE.md lays out. *Criteria: S1–S4, S8–S13, S15, S16.* Done
+   2026-12-08, except S8 under an override, whose tests need the stage 4 writes and stay
+   skipped until then. A transition carries the balance at the crossing: when two concurrent
+   writes cross a line, the transition shows the balance after the one that crossed it, not
+   after both (S12).
 4. **Allowance writes.** The `PUT` and `DELETE` endpoints, `set-allowance` and `clear-allowance`.
    Each settles before commit, and a change to the default settles every workspace without an
    override. *Criteria: A2–A8, A11, A12, S5–S7, S14, the allowance half of S10.*

@@ -6,6 +6,17 @@ Usage is now charged in credits. A billing event that arrives over Pulsar is pri
 the pricing policy in force and written to an append-only ledger, and a workspace has a
 balance.
 
+- **Every write to a balance now records a change of credit status** (T16). A workspace is
+  `in_credit` at a balance of zero or more, `in_allowance` below zero but within its allowance,
+  and `overdrawn` past it. The ingester, `billing-admin grant` and `billing-admin recharge`
+  each work the status out again before they commit, under a per-workspace lock, and record a
+  transition when it changes. Nothing announces a transition yet: the relay that publishes
+  them on Pulsar comes later. `recharge` settles once per workspace per batch.
+- **New: `billing-admin credit-status WORKSPACE`.** Every transition recorded for the
+  workspace, newest first, with the balance and allowance it was worked out from and whether
+  it has been published.
+- **The ledger index on `(workspace, recorded_at)` now includes `credits`,** so a balance read
+  is an index-only scan. The migration rebuilds it, which blocks ledger writes while it runs.
 - **New: `GET /workspaces/{workspace}/accounting/allowance`** (T16). How far below zero the
   workspace's balance may go before it is overdrawn, as `{allowance, source}`. `allowance` is
   an exact decimal string, or null when unlimited. `source` is `override` if a hub admin set

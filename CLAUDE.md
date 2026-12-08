@@ -8,7 +8,7 @@ wrong.
 
 | Command | What it is for |
 |---|---|
-| `make test-unit` | 243 tests, no database, about a second. Run this on every change |
+| `make test-unit` | 264 tests, no database, about a second. Run this on every change |
 | `make test-integration` | The rest. Needs Docker; starts a throwaway PostgreSQL |
 | `make testonce` | Everything |
 | `make check` | The gate: ruff, format, pyright, validate-pyproject, check-migrations |
@@ -42,6 +42,10 @@ Run `make check` before reporting a change as done.
 in `tests/integration/conftest.py`, so nothing outside that directory can reach one. Put a
 new test in `tests/` unless it asserts something only PostgreSQL can answer, such as
 whether a constraint refuses a write.
+
+The integration database is migrated by alembic, not built by `create_all`, because the
+migrations seed data the code needs: the default allowance exists only as a seeded row. A new
+table therefore reaches the tests only through a revision.
 
 A test that drives the ingester must pass `session_factory=db_session_factory`, or its
 writes land outside the test's transaction and survive the rollback.
