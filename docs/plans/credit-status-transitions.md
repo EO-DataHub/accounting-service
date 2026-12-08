@@ -284,7 +284,11 @@ clean.
    `(workspace, recorded_at) INCLUDE (credits)` on the ledger. Call it from the ingester, `grant`
    and `recharge`. Add `credit_status_transitions` and `billing-admin credit-status`. The pure
    rule goes in `accounting_service/credit_status.py`, and the session code in `models.py`
-   beside the tables, as CLAUDE.md lays out. *Criteria: S1–S4, S8–S13, S15, S16.*
+   beside the tables, as CLAUDE.md lays out. *Criteria: S1–S4, S8–S13, S15, S16.* Done
+   2026-12-08, except S8 under an override, whose tests need the stage 4 writes and stay
+   skipped until then. A transition carries the balance at the crossing: when two concurrent
+   writes cross a line, the transition shows the balance after the one that crossed it, not
+   after both (S12).
 4. **Allowance writes.** The `PUT` and `DELETE` endpoints, `set-allowance` and `clear-allowance`.
    Each settles before commit, and a change to the default settles every workspace without an
    override. *Criteria: A2–A8, A11, A12, S5–S7, S14, the allowance half of S10.*

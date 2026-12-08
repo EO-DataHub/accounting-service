@@ -38,8 +38,8 @@ class DBIngester:
             models.BillingItem.ensure_sku_exists(session, str(msg.sku))
             session.commit()
 
-    def _charge_event(self, session: Session, event: models.BillingEvent, sku: str) -> None:
-        """Price the event and write the debit."""
+    def _charge_event(self, session: Session, event: models.BillingEvent, sku: str) -> bool:
+        """Price the event and write the debit. Returns whether a debit was written."""
         event_id = event.uuid
 
         policy = models.PricingPolicy.resolve(session, event.event_start_utc)
@@ -50,7 +50,7 @@ class DBIngester:
                 event_id,
                 event.event_start_utc.isoformat(),
             )
-            return
+            return False
 
         # None where the workspace has no assignment, which the rate card resolves to the
         # policy's default category.
@@ -65,7 +65,7 @@ class DBIngester:
                 sku,
                 event_id,
             )
-            return
+            return False
         except ValueError:
             # A negative or non-finite quantity: a producer fault rather than a transient one.
             logging.exception(
@@ -74,7 +74,7 @@ class DBIngester:
                 sku,
                 event_id,
             )
-            return
+            return False
 
         debit = models.CreditLedgerTransaction.record_usage_debit(session, event, priced, policy.uuid)
 
@@ -82,15 +82,17 @@ class DBIngester:
             # The partial unique index refused it, so this event already carries an original
             # debit - stored before this code shipped, or written by a concurrent consumer.
             logging.info("BillingEvent %s is already charged", event_id)
-        else:
-            logging.debug(
-                "Charged %s credits to %s for BillingEvent %s under policy version %s, category %s",
-                priced.credits,
-                event.workspace,
-                event_id,
-                policy.version,
-                priced.category,
-            )
+            return False
+
+        logging.debug(
+            "Charged %s credits to %s for BillingEvent %s under policy version %s, category %s",
+            priced.credits,
+            event.workspace,
+            event_id,
+            policy.version,
+            priced.category,
+        )
+        return True
 
 
 def truncate_to_hour(dt: datetime) -> datetime:
@@ -134,7 +136,9 @@ class AccountingIngesterMessager(DBIngester, PulsarJSONMessager[messages.Billing
                 if event is None:
                     raise AssertionError(f"billing event {uuid_} vanished within its own transaction")
 
-                self._charge_event(session, event, str(bemsg.sku))
+                # Settle before the commit, in the same transaction as the debit (ADR 0003).
+                if self._charge_event(session, event, str(bemsg.sku)):
+                    models.settle_credit_status(session, [event.workspace])
 
             session.commit()
 

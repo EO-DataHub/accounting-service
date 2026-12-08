@@ -241,6 +241,7 @@ def grant(session: Session, workspace: str, amount: str, reason: str, by: str | 
         reason=reason,
         created_by=UUID(by) if by else None,
     )
+    models.settle_credit_status(session, [workspace])
     session.commit()
 
     balance = models.CreditLedgerTransaction.balance(session, workspace)
@@ -444,6 +445,51 @@ def allowance(session: Session, workspace: str | None, show_default: bool) -> No
 
 
 # noinspection unresolved-references
+@cli.command("credit-status")
+@click.pass_obj
+@click.argument("workspace", help="Workspace whose credit status transitions to show")
+@handle_errors
+def credit_status(session: Session, workspace: str) -> None:
+    """
+    Shows every credit status transition recorded for a workspace, newest first.
+
+    A workspace is in_credit at a balance of zero or more, in_allowance below zero but within its
+    allowance, and overdrawn past it. Each row is one change, with the balance and allowance it
+    was worked out from, and when the relay published it. A workspace with no transition is in
+    credit.
+    """
+    transitions = models.credit_status_transitions(session, workspace)
+
+    if not transitions:
+        console.print(f"[blue]{workspace}[/blue] has no credit status transitions, so it is in_credit")
+        return
+
+    table = Table(title=f"{workspace} - {transitions[-1].status}")
+    table.add_column("Transition", overflow="fold")
+    table.add_column("Recorded", overflow="fold")
+    table.add_column("From")
+    table.add_column("To")
+    table.add_column("Balance", justify="right")
+    table.add_column("Allowance", justify="right")
+    table.add_column("Published", overflow="fold")
+
+    for transition in reversed(transitions):
+        table.add_row(
+            str(transition.uuid),
+            transition.at.strftime("%Y-%m-%d %H:%M:%S"),
+            transition.previous_status.value,
+            transition.status.value,
+            str(transition.balance),
+            _format_allowance(transition.allowance),
+            as_utc(transition.published_at).strftime("%Y-%m-%d %H:%M:%S")
+            if transition.published_at is not None
+            else "unpublished",
+        )
+
+    console.print(table)
+
+
+# noinspection unresolved-references
 @cli.command("recharge")
 @click.pass_obj
 @click.option("--start", help="Only events whose `event_start` is at or after this ISO 8601 instant")
@@ -541,6 +587,8 @@ def recharge(
         if not events:
             break
 
+        debited: set[str] = set()
+
         for event in events:
             after = event.uuid
             seen += 1
@@ -579,10 +627,13 @@ def recharge(
             count, total = charged.get((in_force.version, event.item.sku), (0, Decimal(0)))
             charged[(in_force.version, event.item.sku)] = (count + 1, total + priced.credits)
 
-            if commit:
-                models.CreditLedgerTransaction.record_usage_debit(session, event, priced, in_force.uuid)
+            if commit and models.CreditLedgerTransaction.record_usage_debit(session, event, priced, in_force.uuid):
+                debited.add(event.workspace)
 
         if commit:
+            # Once per workspace per batch, before the batch commits (ADR 0003, S11), so a batch
+            # announces only its net outcome and an interrupted run leaves nothing unannounced.
+            models.settle_credit_status(session, debited)
             # Per batch rather than once at the end, so an interrupted run keeps the work it
             # did and the next run resumes from the events still uncharged.
             session.commit()
