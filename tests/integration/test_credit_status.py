@@ -757,7 +757,7 @@ def committing_engine(postgres_container: PostgresContainer) -> Iterator[Engine]
 
 
 @pytest.mark.parametrize(
-    ("workspace", "starting", "each", "before", "expected"),
+    ("workspace", "starting", "each", "before", "expected", "crossing_balance"),
     [
         pytest.param(
             "s12-neither-alone-workspace",
@@ -765,6 +765,7 @@ def committing_engine(postgres_container: PostgresContainer) -> Iterator[Engine]
             6,
             [],
             (IN_CREDIT, IN_ALLOWANCE),
+            -2,
             id="across-zero-neither-alone",
         ),
         pytest.param(
@@ -773,6 +774,7 @@ def committing_engine(postgres_container: PostgresContainer) -> Iterator[Engine]
             5,
             [],
             (IN_CREDIT, IN_ALLOWANCE),
+            -5,
             id="across-zero-each-alone",
         ),
         pytest.param(
@@ -781,6 +783,7 @@ def committing_engine(postgres_container: PostgresContainer) -> Iterator[Engine]
             3,
             [(IN_CREDIT, IN_ALLOWANCE)],
             (IN_ALLOWANCE, OVERDRAWN),
+            -101,
             id="across-the-allowance-neither-alone",
         ),
     ],
@@ -793,6 +796,7 @@ def test_s12_two_concurrent_transactions_together_crossing_a_line_record_exactly
     each: int,
     before: list[Transition],
     expected: Transition,
+    crossing_balance: int,
 ) -> None:
     """S12. Two concurrent transactions on one workspace, which together take it across zero or
     across its allowance, record exactly one transition. PostgreSQL only.
@@ -807,6 +811,10 @@ def test_s12_two_concurrent_transactions_together_crossing_a_line_record_exactly
 
     A consume that fails temporarily is retried, as Pulsar would redeliver it, so a writer that
     serialises by failing and retrying passes as well.
+
+    The transition carries the balance after the debit that caused the crossing (S1), not the
+    final balance: `crossing_balance`. When each debit crosses alone, the first to commit
+    crosses, at one debit below the start. When neither crosses alone, the second does, at two.
     """
 
     def read() -> list[Any]:
@@ -849,7 +857,7 @@ def test_s12_two_concurrent_transactions_together_crossing_a_line_record_exactly
 
     listed = read()
     assert as_transitions(listed) == [*before, expected]
-    assert listed[-1].balance == Decimal(starting - 2 * each)
+    assert listed[-1].balance == Decimal(crossing_balance)
 
 
 # S13
