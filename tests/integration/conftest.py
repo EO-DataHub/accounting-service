@@ -8,9 +8,12 @@ tests/conftest.py keeps the token claim sets, which both halves need.
 """
 
 import os
+import subprocess
+import sys
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
 
@@ -23,7 +26,6 @@ from fastapi.testclient import TestClient
 from pulsar import Message
 from sqlalchemy import Connection, event
 from sqlalchemy.orm import Session, sessionmaker
-from sqlmodel import SQLModel
 from testcontainers.community.postgres import PostgresContainer
 
 from accounting_service import db, settings
@@ -34,6 +36,8 @@ from accounting_service.ingester.messager import (
     WorkspaceSettingsIngesterMessager,
 )
 from tests.conftest import TOKEN_HUB_ADMIN
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.fixture(scope="session")
@@ -71,9 +75,23 @@ def postgres_container() -> Iterator[PostgresContainer]:
 
 @pytest.fixture(scope="session")
 def db_schema(postgres_container: PostgresContainer) -> None:
-    """Create the schema once. The container starts empty, so nothing is dropped."""
-    with db.get_engine().begin() as conn:
-        SQLModel.metadata.create_all(conn)
+    """Migrate the empty container to head once, so the tests run on the schema and seed data a
+    deployment has.
+
+    Migrated rather than built by `create_all`, because the migrations write data the code
+    depends on: the default allowance (T16) exists only as a row the migration seeds.
+
+    In a subprocess, as in dev/check_migrations.py. alembic/env.py reads the database address
+    from the environment, which `postgres_container` has already set.
+    """
+    result = subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "head"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, f"alembic upgrade head failed:\n{result.stdout}\n{result.stderr}"
 
 
 @pytest.fixture

@@ -43,6 +43,10 @@ in `tests/integration/conftest.py`, so nothing outside that directory can reach 
 new test in `tests/` unless it asserts something only PostgreSQL can answer, such as
 whether a constraint refuses a write.
 
+The integration database is migrated by alembic, not built by `create_all`, because the
+migrations seed data the code needs: the default allowance exists only as a seeded row. A new
+table therefore reaches the tests only through a revision.
+
 A test that drives the ingester must pass `session_factory=db_session_factory`, or its
 writes land outside the test's transaction and survive the rollback.
 
