@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from sqlmodel import col
 
 from accounting_service import db, models
+from accounting_service.allowance import OverrideChangeKind
 from accounting_service.pricing import RateCard, UnratedSKUError, price_usage
 from accounting_service.timestamps import as_utc
 
@@ -369,6 +370,77 @@ def ledger(session: Session, workspace: str, limit: int) -> None:
 
     if not transactions:
         console.print(f"No transactions for [blue]{workspace}[/blue]")
+
+
+def _format_allowance(allowance: Decimal | None) -> str:
+    return "unlimited" if allowance is None else f"{allowance} credits"
+
+
+def _format_actor(created_by: UUID | None) -> str:
+    return str(created_by) if created_by is not None else "(system)"
+
+
+# noinspection unresolved-references
+@cli.command("allowance")
+@click.pass_obj
+@click.argument("workspace", help="Workspace whose allowance to show", required=False)
+@click.option("--default", "show_default", help="Show the default allowance instead of a workspace's", is_flag=True)
+@handle_errors
+def allowance(session: Session, workspace: str | None, show_default: bool) -> None:
+    """
+    Shows the allowance in force and every change to it, newest first.
+
+    The allowance is how far below zero a balance may go before the workspace is overdrawn. A
+    workspace has the default unless a hub admin set an override for it. A removed override
+    stays in the list, so the history is complete.
+
+    Give a workspace, or `--default` for the default allowance.
+    """
+    if (workspace is None) == (not show_default):
+        raise ValueError("Give a workspace or --default, not both and not neither")
+
+    table = Table()
+    table.add_column("Recorded", overflow="fold")
+    table.add_column("Change")
+    table.add_column("Allowance", justify="right")
+    table.add_column("By", overflow="fold")
+    table.add_column("Reason", overflow="fold")
+
+    if workspace is None:
+        console.print(
+            f"Default allowance: [blue]{_format_allowance(models.DefaultAllowanceChange.current(session))}[/blue]"
+        )
+        for change in models.DefaultAllowanceChange.history(session):
+            table.add_row(
+                change.recorded_at_utc.strftime("%Y-%m-%d %H:%M:%S"),
+                "set",
+                _format_allowance(change.allowance),
+                _format_actor(change.created_by),
+                change.reason,
+            )
+        console.print(table)
+        return
+
+    effective = models.AllowanceOverrideChange.effective(session, workspace)
+    console.print(
+        f"Allowance of [blue]{workspace}[/blue]: [blue]{_format_allowance(effective.allowance)}[/blue]"
+        f" ({effective.source})"
+    )
+
+    changes = models.AllowanceOverrideChange.history(session, workspace)
+    for change in changes:
+        table.add_row(
+            change.recorded_at_utc.strftime("%Y-%m-%d %H:%M:%S"),
+            change.kind.value,
+            _format_allowance(change.allowance) if change.kind == OverrideChangeKind.SET else "",
+            _format_actor(change.created_by),
+            change.reason,
+        )
+
+    if changes:
+        console.print(table)
+    else:
+        console.print(f"[blue]{workspace}[/blue] has never had an override")
 
 
 # noinspection unresolved-references

@@ -15,6 +15,7 @@ from pydantic import (
     model_validator,
 )
 
+from accounting_service.allowance import AllowanceSource
 from accounting_service.models import (
     BillingItemBase,
     CreditLedgerTransaction,
@@ -542,6 +543,44 @@ class CreditBalanceAPIResult(BaseModel):
         Field(
             description="When this balance was computed. The ledger is append-only, so it is a value at an instant.",
             examples=["2026-09-09T13:34:22Z"],
+        ),
+    ]
+
+
+class AllowanceAPIResult(BaseModel):
+    """The allowance in force for a workspace, and where it comes from (ADR 0001)."""
+
+    allowance: Annotated[
+        ExactDecimal | None,
+        Field(
+            description=(
+                "How far below zero the workspace's balance may go before it is overdrawn, in "
+                "credits, as an exact decimal string. Never negative. Null when the allowance is "
+                "unlimited."
+            ),
+            examples=["100"],
+        ),
+    ]
+    source: Annotated[
+        AllowanceSource,
+        Field(
+            description=(
+                "`override` if a hub admin set an allowance for this workspace, `default` if it "
+                "has the default allowance and so follows any change to it."
+            ),
+            examples=["default"],
+        ),
+    ]
+
+
+class DefaultAllowanceAPIResult(BaseModel):
+    """The default allowance: the allowance of every workspace that has no override."""
+
+    allowance: Annotated[
+        ExactDecimal,
+        Field(
+            description="The default allowance in credits, as an exact decimal string. Never negative, never unlimited.",
+            examples=["100"],
         ),
     ]
 

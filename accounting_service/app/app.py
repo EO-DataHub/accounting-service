@@ -35,9 +35,11 @@ from accounting_service.app.dependencies import (
 )
 from accounting_service.db import get_session
 from accounting_service.models import (
+    AllowanceOverrideChange,
     BillingEvent,
     BillingItem,
     CreditLedgerTransaction,
+    DefaultAllowanceChange,
     PagingCursorNotFound,
     PricingPolicy,
     UsageRow,
@@ -45,10 +47,12 @@ from accounting_service.models import (
 )
 
 from .models import (
+    AllowanceAPIResult,
     BillingEventAPIResult,
     BillingItemAPIResult,
     BillingItemRateAPIResult,
     CreditBalanceAPIResult,
+    DefaultAllowanceAPIResult,
     LedgerQuery,
     LedgerTransactionAPIResult,
     NoQuery,
@@ -160,6 +164,42 @@ def get_workspace_balance(
         balance=CreditLedgerTransaction.balance(session, workspace),
         as_of=datetime.now(UTC),
     )
+
+
+@app.get(
+    "/workspaces/{workspace}/accounting/allowance",
+    summary="Get a workspace's allowance",
+    dependencies=[Depends(require_workspace(MinTier.MEMBER)), Depends(usage_data_cache)],
+)
+def get_workspace_allowance(
+    session: SessionDep,
+    workspace: Annotated[
+        str,
+        Path(
+            title="EO DataHub workspace name",
+            description="The allowance of this workspace will be returned.",
+            examples=["my-workspace"],
+        ),
+    ],
+) -> AllowanceAPIResult:
+    """Returns how far below zero the workspace's balance may go before it is overdrawn.
+
+    A workspace has the default allowance unless a hub admin set an override for it.
+    """
+    effective = AllowanceOverrideChange.effective(session, workspace)
+    return AllowanceAPIResult(allowance=effective.allowance, source=effective.source)
+
+
+# The default is the same for every caller, but it is cached as briefly as a workspace read
+# rather than as long as the SKUs, because a hub admin can change it at any time.
+@app.get(
+    "/accounting/allowance/default",
+    summary="Get the default allowance",
+    dependencies=[Depends(require_token), Depends(usage_data_cache)],
+)
+def get_default_allowance(session: SessionDep) -> DefaultAllowanceAPIResult:
+    """Returns the default allowance: the allowance of every workspace with no override."""
+    return DefaultAllowanceAPIResult(allowance=DefaultAllowanceChange.current(session))
 
 
 @app.get(

@@ -6,6 +6,15 @@ Usage is now charged in credits. A billing event that arrives over Pulsar is pri
 the pricing policy in force and written to an append-only ledger, and a workspace has a
 balance.
 
+- **New: `GET /workspaces/{workspace}/accounting/allowance`** (T16). How far below zero the
+  workspace's balance may go before it is overdrawn, as `{allowance, source}`. `allowance` is
+  an exact decimal string, or null when unlimited. `source` is `override` if a hub admin set
+  one for the workspace, and `default` otherwise. Any member may read it.
+- **New: `GET /accounting/allowance/default`** (T16). The default allowance, as
+  `{allowance}`. Any valid token may read it. A migration seeds it at 100. Nothing can change
+  an allowance over HTTP yet.
+- **New: `billing-admin allowance WORKSPACE`**, and `--default`. The allowance in force and
+  every change to it, newest first, with who made it, when and why.
 - **New: `GET /workspaces/{workspace}/accounting/balance`.** The workspace's credit balance,
   as an exact decimal string. Usage debits are negative and grants positive, so the balance is
   the sum of the ledger. A workspace with no transactions has a balance of zero. Any member
