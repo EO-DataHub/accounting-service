@@ -46,6 +46,7 @@ from sqlalchemy.orm.strategy_options import _AbstractLoad
 from sqlmodel import Field as SQLModelField
 from sqlmodel import Relationship, SQLModel, col
 
+from accounting_service.allowance import EffectiveAllowance, OverrideChange, OverrideChangeKind, effective_allowance
 from accounting_service.configuration import ConfiguredItem
 from accounting_service.consumption import ConsumptionWindow, RateSample, estimate_consumption
 from accounting_service.pricing import ConfiguredPolicy, PolicyFingerprint, PricedUsage, RateCard
@@ -213,6 +214,117 @@ class WorkspaceCategory(SQLModel, table=True):
                 index_elements=["workspace"],
                 set_={"category": category, "updated_at": func.now(), "updated_by": updated_by},
             )
+        )
+
+
+class DefaultAllowanceChange(SQLModel, table=True):
+    """One change to the default allowance: the allowance of every workspace with no override.
+
+    Append-only, so the default in force is the latest row and the earlier ones are its history
+    (A10). The migration that created this table seeds the first row, with no actor. The default
+    may not be unlimited (A12), so the allowance is never null here.
+    """
+
+    __tablename__ = "default_allowance_change"  # pyright: ignore[reportAssignmentType]
+
+    uuid: UUID = SQLModelField(default_factory=uuid4, primary_key=True)
+    allowance: Decimal
+    reason: str
+    # The hub_admin responsible. Null for the seed the migration wrote.
+    created_by: UUID | None = SQLModelField(default=None)
+    # clock_timestamp() rather than now(), which is the same for every row a transaction writes:
+    # two changes in one transaction would tie, and the latest change would be arbitrary.
+    recorded_at: datetime = aware_timestamp(default=func.clock_timestamp(), index=True)
+
+    __table_args__ = (
+        CheckConstraint("allowance >= 0", name="allowance_is_not_negative"),
+        CheckConstraint("btrim(reason) <> ''", name="reason_is_given"),
+    )
+
+    @property
+    def recorded_at_utc(self) -> datetime:
+        return as_utc(self.recorded_at)
+
+    @classmethod
+    def current(cls, session: Session) -> Decimal:
+        """The default allowance in force.
+
+        Raises if there is none, which means the database was not migrated: the migration seeds
+        one, and nothing deletes from this table.
+        """
+        allowance = session.execute(
+            select(col(cls.allowance)).order_by(col(cls.recorded_at).desc()).limit(1)
+        ).scalar_one_or_none()
+        if allowance is None:
+            raise LookupError("No default allowance is recorded. Has the database been migrated?")
+
+        return allowance
+
+    @classmethod
+    def history(cls, session: Session) -> Sequence[Self]:
+        """Every change to the default, newest first."""
+        return session.execute(select(cls).order_by(col(cls.recorded_at).desc())).scalars().all()
+
+
+class AllowanceOverrideChange(SQLModel, table=True):
+    """One change to a workspace's allowance override: set to an amount, set to unlimited, or
+    removed.
+
+    Append-only, so a removal is a row of its own and the override it removed stays on record
+    (ADR 0001). The workspace's override in force is its latest row, unless that is a removal.
+    """
+
+    __tablename__ = "allowance_override_change"  # pyright: ignore[reportAssignmentType]
+
+    uuid: UUID = SQLModelField(default_factory=uuid4, primary_key=True)
+    workspace: str
+    kind: OverrideChangeKind = pg_enum(OverrideChangeKind, "override_change_kind")
+    # The amount for `set`. Null for `unlimited` and `removed`, which `kind` tells apart.
+    allowance: Decimal | None = SQLModelField(default=None)
+    reason: str
+    # The hub_admin responsible.
+    created_by: UUID | None = SQLModelField(default=None)
+    # clock_timestamp(), as on DefaultAllowanceChange.
+    recorded_at: datetime = aware_timestamp(default=func.clock_timestamp())
+
+    __table_args__ = (
+        Index("allowance_override_change_workspace_recorded_index", "workspace", "recorded_at"),
+        CheckConstraint("allowance >= 0", name="allowance_is_not_negative"),
+        CheckConstraint("(kind = 'set') = (allowance IS NOT NULL)", name="amount_matches_kind"),
+        CheckConstraint("btrim(reason) <> ''", name="reason_is_given"),
+    )
+
+    @property
+    def recorded_at_utc(self) -> datetime:
+        return as_utc(self.recorded_at)
+
+    def as_override_change(self) -> OverrideChange:
+        return OverrideChange(kind=self.kind, allowance=self.allowance)
+
+    @classmethod
+    def history(cls, session: Session, workspace: str) -> Sequence[Self]:
+        """Every change to this workspace's override, newest first."""
+        return (
+            session.execute(select(cls).where(col(cls.workspace) == workspace).order_by(col(cls.recorded_at).desc()))
+            .scalars()
+            .all()
+        )
+
+    @classmethod
+    def latest(cls, session: Session, workspace: str) -> Self | None:
+        """This workspace's latest override change, or None if it has never had one."""
+        return session.execute(
+            select(cls).where(col(cls.workspace) == workspace).order_by(col(cls.recorded_at).desc()).limit(1)
+        ).scalar_one_or_none()
+
+    @classmethod
+    def effective(cls, session: Session, workspace: str) -> EffectiveAllowance:
+        """The allowance in force for this workspace, and where it comes from."""
+        latest = cls.latest(session, workspace)
+
+        return effective_allowance(
+            DefaultAllowanceChange.current(session),
+            latest.as_override_change() if latest is not None else None,
         )
 
 

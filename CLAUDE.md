@@ -8,7 +8,7 @@ wrong.
 
 | Command | What it is for |
 |---|---|
-| `make test-unit` | 228 tests, no database, about a second. Run this on every change |
+| `make test-unit` | 243 tests, no database, about a second. Run this on every change |
 | `make test-integration` | The rest. Needs Docker; starts a throwaway PostgreSQL |
 | `make testonce` | Everything |
 | `make check` | The gate: ruff, format, pyright, validate-pyproject, check-migrations |
@@ -24,9 +24,9 @@ Run `make check` before reporting a change as done.
 - `models.py` — every table, deliberately all in one module. `alembic/env.py` imports
   `metadata` from here, and a table declared elsewhere would need its own import in
   `env.py` to reach the metadata.
-- `configuration.py`, `pricing.py`, `consumption.py` — the rules, as pure functions over
-  frozen Pydantic models with no session. New logic belongs here rather than on a table
-  class.
+- `allowance.py`, `configuration.py`, `pricing.py`, `consumption.py` — the rules, as pure
+  functions over frozen Pydantic models with no session. New logic belongs here rather than
+  on a table class.
 - `timestamps.py` — `as_utc`, `datetime_default_to_utc`.
 - `db.py`, `settings.py` — engine and settings, cached and resolved on first use rather
   than at import.

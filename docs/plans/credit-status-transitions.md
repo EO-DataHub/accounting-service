@@ -117,7 +117,7 @@ are proposals. A change to a name is a change to this plan.
 
 | Entry point | Kind | Purpose |
 |---|---|---|
-| `GET /workspaces/{workspace}/accounting/allowance` | HTTP | `{allowance, source}`. `source` is `default` or `override`. `allowance` is `null` when unlimited. Any member |
+| `GET /workspaces/{workspace}/accounting/allowance` | HTTP | `{allowance, source}`. `source` is `default` or `override`. `allowance` is an exact decimal string, like `balance`, or `null` when unlimited. A workspace the service has never seen has the default. Any member |
 | `PUT /workspaces/{workspace}/accounting/allowance` | HTTP | Body `{allowance, reason}`. Sets an override. `allowance: null` sets it to unlimited. `hub_admin` |
 | `DELETE /workspaces/{workspace}/accounting/allowance?reason=...` | HTTP | Removes the override. The reason is a query parameter, because some clients and proxies drop the body of a `DELETE`. `hub_admin` |
 | `GET /accounting/allowance/default` | HTTP | `{allowance}`. Any valid token |
@@ -268,7 +268,10 @@ clean.
 2. **Allowance.** History table, a migration that seeds a default of 100, effective-allowance
    resolution as a pure function, the reads, and `billing-admin allowance`. A removed override
    and an unlimited override are different rows in the history, so a null allowance cannot mark
-   both. *Criteria: A1, A9, A10, and the read halves of A7 and A8.*
+   both. The seed is an ordinary row in the default's history, with no actor, so `billing-admin
+   allowance --default` lists it as the first change. Done 2026-12-08, except the A10 tests,
+   which need the stage 4 writes and stay skipped until then. Stage 4 also decides what
+   identifies the actor of a write. *Criteria: A1, A9, A10, and the read halves of A7 and A8.*
 3. **Credit status.** Transition table with `previous_status` and `published_at`,
    `settle_credit_status` with the per-workspace advisory lock, and the covering index
    `(workspace, recorded_at) INCLUDE (credits)` on the ledger. Call it from the ingester, `grant`
