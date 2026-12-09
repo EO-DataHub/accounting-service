@@ -6,6 +6,11 @@ Usage is now charged in credits. A billing event that arrives over Pulsar is pri
 the pricing policy in force and written to an append-only ledger, and a workspace has a
 balance.
 
+- **The balance read and `GET /accounting/workspaces` now say where a workspace stands**
+  (T16). Each carries `allowance` and `allowance_source`, as the allowance read reports them, and
+  `status` with `status_since`: the workspace's credit status and when it entered it, or
+  `in_credit` and `null` if it has never left credit. The list still reads the whole estate in a
+  fixed number of queries.
 - **Hub admins can now change allowances** (T16).
   - `PUT /workspaces/{workspace}/accounting/allowance` sets a workspace's override, and `null`
     sets it to unlimited.

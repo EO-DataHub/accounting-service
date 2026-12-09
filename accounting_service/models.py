@@ -46,7 +46,13 @@ from sqlalchemy.orm.strategy_options import _AbstractLoad
 from sqlmodel import Field as SQLModelField
 from sqlmodel import Relationship, SQLModel, col
 
-from accounting_service.allowance import EffectiveAllowance, OverrideChange, OverrideChangeKind, effective_allowance
+from accounting_service.allowance import (
+    AllowanceSource,
+    EffectiveAllowance,
+    OverrideChange,
+    OverrideChangeKind,
+    effective_allowance,
+)
 from accounting_service.configuration import ConfiguredItem
 from accounting_service.consumption import ConsumptionWindow, RateSample, estimate_consumption
 from accounting_service.credit_status import INITIAL_STATUS, CreditStatus, credit_status
@@ -2009,6 +2015,45 @@ class WorkspaceSummary(NamedTuple):
     assigned_category: str | None
     balance: Decimal
     total_granted: Decimal
+    allowance: Decimal | None
+    allowance_source: AllowanceSource
+    status: CreditStatus
+    status_since: datetime | None
+
+
+class CreditStanding(NamedTuple):
+    """Where a workspace stands for the pages: its allowance and its credit status (stage 5).
+
+    `status_since` is when the latest transition was recorded, or None if the workspace has none
+    and so has been in credit all along.
+    """
+
+    allowance: Decimal | None
+    allowance_source: AllowanceSource
+    status: CreditStatus
+    status_since: datetime | None
+
+    @classmethod
+    def of(
+        cls, effective: EffectiveAllowance, status: CreditStatus | None, recorded_at: datetime | None
+    ) -> "CreditStanding":
+        return cls(
+            allowance=effective.allowance,
+            allowance_source=effective.source,
+            status=status if status is not None else INITIAL_STATUS,
+            status_since=as_utc(recorded_at) if recorded_at is not None else None,
+        )
+
+
+def credit_standing(session: Session, workspace: str) -> CreditStanding:
+    """The workspace's allowance and credit status, as the balance read reports them."""
+    latest = CreditStatusTransition.latest(session, workspace)
+
+    return CreditStanding.of(
+        AllowanceOverrideChange.effective(session, workspace),
+        latest.status if latest is not None else None,
+        latest.recorded_at if latest is not None else None,
+    )
 
 
 def workspace_summaries(session: Session, at: datetime) -> list[WorkspaceSummary]:
@@ -2060,6 +2105,24 @@ def workspace_summaries(session: Session, at: datetime) -> list[WorkspaceSummary
         .subquery()
     )
 
+    # The latest override change and the latest transition, one row per workspace each. The
+    # override is resolved against the default in Python, by the same rule as the allowance
+    # read (`effective_allowance`), rather than restated in SQL.
+    override = AllowanceOverrideChange
+    latest_override = (
+        select(col(override.workspace), col(override.kind), col(override.allowance))
+        .distinct(col(override.workspace))
+        .order_by(col(override.workspace), col(override.recorded_at).desc())
+        .subquery()
+    )
+    transition = CreditStatusTransition
+    latest_transition = (
+        select(col(transition.workspace), col(transition.status), col(transition.recorded_at))
+        .distinct(col(transition.workspace))
+        .order_by(col(transition.workspace), col(transition.recorded_at).desc())
+        .subquery()
+    )
+
     rows = session.execute(
         select(
             known.c.workspace,
@@ -2067,15 +2130,22 @@ def workspace_summaries(session: Session, at: datetime) -> list[WorkspaceSummary
             col(WorkspaceCategory.category),
             func.coalesce(snapshot.c.balance, 0) + func.coalesce(movements.c.delta, 0),
             func.coalesce(movements.c.granted, 0),
+            latest_override.c.kind,
+            latest_override.c.allowance,
+            latest_transition.c.status,
+            latest_transition.c.recorded_at,
         )
         .select_from(known)
         .outerjoin(WorkspaceAccount, col(WorkspaceAccount.workspace) == known.c.workspace)
         .outerjoin(WorkspaceCategory, col(WorkspaceCategory.workspace) == known.c.workspace)
         .outerjoin(snapshot, snapshot.c.workspace == known.c.workspace)
         .outerjoin(movements, movements.c.workspace == known.c.workspace)
+        .outerjoin(latest_override, latest_override.c.workspace == known.c.workspace)
+        .outerjoin(latest_transition, latest_transition.c.workspace == known.c.workspace)
         .order_by(known.c.workspace)
     ).all()
 
+    default = DefaultAllowanceChange.current(session)
     policy = PricingPolicy.resolve(session, at)
     rate_card = policy.rate_card() if policy else None
 
@@ -2087,6 +2157,14 @@ def workspace_summaries(session: Session, at: datetime) -> list[WorkspaceSummary
             assigned_category=category,
             balance=balance,
             total_granted=granted,
+            **CreditStanding.of(
+                effective_allowance(
+                    default,
+                    OverrideChange(kind=kind, allowance=allowance) if kind is not None else None,
+                ),
+                status,
+                status_since,
+            )._asdict(),
         )
-        for workspace, account, category, balance, granted in rows
+        for workspace, account, category, balance, granted, kind, allowance, status, status_since in rows
     ]
