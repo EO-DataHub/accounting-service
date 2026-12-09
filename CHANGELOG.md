@@ -6,6 +6,8 @@ Usage is now charged in credits. A billing event that arrives over Pulsar is pri
 the pricing policy in force and written to an append-only ledger, and a workspace has a
 balance.
 
+- **`eodhp-utils` is now v0.1.16,** which adds `WorkspaceCreditStatusTransition`, the
+  message a credit status transition will be published as (T16).
 - **Every write to a balance now records a change of credit status** (T16). A workspace is
   `in_credit` at a balance of zero or more, `in_allowance` below zero but within its allowance,
   and `overdrawn` past it. The ingester, `billing-admin grant` and `billing-admin recharge`
