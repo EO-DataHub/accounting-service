@@ -273,7 +273,8 @@ clean.
    branch, which is stale and whose developer has no time for it now. It branches off
    `eodhp-utils` main and takes the next tag. That branch's configurable topics and token auth
    merge later, and its developer resolves the conflicts then. Stage 6 therefore reads its
-   topic from its own setting and does not depend on that branch.
+   topic from its own setting and does not depend on that branch. Done 2026-12-09: the class is
+   in `eodhp-utils` v0.1.16, and this service now pins that tag.
 2. **Allowance.** History table, a migration that seeds a default of 100, effective-allowance
    resolution as a pure function, the reads, and `billing-admin allowance`. A removed override
    and an unlimited override are different rows in the history, so a null allowance cannot mark
