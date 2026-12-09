@@ -66,7 +66,7 @@ This section is the interface the consumer is built against. The plan owner deci
 to it, and tells the consumer's developer.
 
 **Topic:** `workspace-credit-status-transitions` by default, set by
-`PULSAR_TOPIC_CREDIT_STATUS_TRANSITIONS` like the ingester's other topics. **Message key:** the
+`PULSAR_TOPIC_CREDIT_STATUS_TRANSITIONS`. **Message key:** the
 workspace name.
 **Class:** `WorkspaceCreditStatusTransition` in `eodhp_utils/pulsar/messages.py`, a
 `pulsar.schema.Record` sent with a `JsonSchema`, like the other classes there.
@@ -132,7 +132,7 @@ are proposals. A change to a name is a change to this plan.
 | `credit_status(balance, allowance)` | Python | In `accounting_service.credit_status`. The pure rule in Behaviour: the status for a balance and an allowance, `None` meaning unlimited |
 | `TransitionRelay.tick(session, producer)` | Python | Sends unpublished transitions and marks them published. The ingester calls it on a timer |
 | `TRANSITION_RELAY_INTERVAL` | Setting | Seconds between relay ticks. Default 5 |
-| `PULSAR_TOPIC_CREDIT_STATUS_TRANSITIONS` | Setting | The topic the relay sends to. Default `workspace-credit-status-transitions`. One topic, not a list: unlike the topics the ingester reads, a producer has one destination |
+| `PULSAR_TOPIC_CREDIT_STATUS_TRANSITIONS` | Setting | The topic the relay sends to. Default `workspace-credit-status-transitions`. One topic, not a list, because a producer has one destination |
 | `billing-admin resend-status WORKSPACE` | CLI | Sends the workspace's latest transition again through the relay. `--all` in place of a workspace does it for every workspace with a transition |
 | `GET /workspaces/{workspace}/accounting/balance` | HTTP | Adds `allowance`, `allowance_source`, `status` and `status_since` to the existing response. Any member |
 | `GET /accounting/workspaces` | HTTP | Adds the same four fields to every row of the estate list from PR #67. `hub_admin` |
@@ -266,12 +266,15 @@ Each stage ends in its own commit and is complete when its criteria pass and `ma
 clean.
 
 1. **Message contract.** Add `WorkspaceCreditStatusTransition` and its `get_fake()` to
-   `eodhp-utils`, and release it as 0.1.17. Raise this service's `eodhp-utils` version to it.
-   This starts after the `eodhp-utils-0.1.16` branch merges here: that branch raises the version
-   to 0.1.16 and makes the ingester's topics configurable (`ingester/topics.py`), which stage 6
-   follows for the producer's topic. The dependency
-   change needs the owner's agreement first (CLAUDE.md). Share this stage's pull request with
-   the consumer's developer, who builds against it. *Criteria: P3, checked against the class.*
+   `eodhp-utils`, and release it as 0.1.16. Raise this service's `eodhp-utils` version to it.
+   The dependency change needs the owner's agreement first (CLAUDE.md). Share this stage's pull
+   request with the consumer's developer, who builds against it. *Criteria: P3, checked against
+   the class.* Amended 2026-12-09: this stage no longer waits for the `eodhp-utils-0.1.16`
+   branch, which is stale and whose developer has no time for it now. It branches off
+   `eodhp-utils` main and takes the next tag. That branch's configurable topics and token auth
+   merge later, and its developer resolves the conflicts then. Stage 6 therefore reads its
+   topic from its own setting and does not depend on that branch. Done 2026-12-09: the class is
+   in `eodhp-utils` v0.1.16, and this service now pins that tag.
 2. **Allowance.** History table, a migration that seeds a default of 100, effective-allowance
    resolution as a pure function, the reads, and `billing-admin allowance`. A removed override
    and an unlimited override are different rows in the history, so a null allowance cannot mark
