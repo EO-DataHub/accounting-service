@@ -46,6 +46,7 @@ from accounting_service.models import (
     PagingCursorNotFound,
     PricingPolicy,
     UsageRow,
+    credit_standing,
     settle_credit_status,
     workspace_summaries,
 )
@@ -165,11 +166,13 @@ def get_workspace_balance(
         ),
     ],
 ) -> CreditBalanceAPIResult:
-    """Returns the credits currently available to a workspace."""
+    """Returns the credits currently available to a workspace, its allowance, and its credit
+    status with when it began."""
     return CreditBalanceAPIResult(
         workspace=workspace,
         balance=CreditLedgerTransaction.balance(session, workspace),
         as_of=datetime.now(UTC),
+        **credit_standing(session, workspace)._asdict(),
     )
 
 
