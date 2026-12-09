@@ -585,6 +585,53 @@ class DefaultAllowanceAPIResult(BaseModel):
     ]
 
 
+# At least one character that is not whitespace, matched anywhere in the value.
+NOT_BLANK = r"\S"
+
+# Why an allowance changed. Required on every write, never blank, and kept in the history (A6).
+Reason = Annotated[
+    str,
+    Field(
+        pattern=NOT_BLANK,
+        description="Why the allowance is changing. Kept in the allowance history.",
+        examples=["Grant pending"],
+    ),
+]
+
+# An allowance as a write takes it: an exact decimal string, like the reads return.
+AllowanceAmount = Annotated[Decimal, Field(ge=0, allow_inf_nan=False)]
+
+
+class AllowanceOverrideRequest(BaseModel):
+    """A hub admin setting a workspace's allowance override (ADR 0001)."""
+
+    allowance: Annotated[
+        AllowanceAmount | None,
+        Field(
+            description=(
+                "How far below zero the workspace's balance may go before it is overdrawn, in "
+                "credits, as an exact decimal string. Not negative. Null sets it to unlimited, "
+                "so the workspace is never overdrawn."
+            ),
+            examples=["250"],
+        ),
+    ]
+    reason: Reason
+
+
+class DefaultAllowanceRequest(BaseModel):
+    """A hub admin setting the default allowance."""
+
+    allowance: Annotated[
+        AllowanceAmount,
+        Field(
+            description="The new default allowance in credits, as an exact decimal string. Not negative, not null.",
+            examples=["100"],
+        ),
+    ]
+    reason: Reason
+
+
 class WorkspaceSummaryAPIResult(BaseModel):
     """One workspace in the hub-admin list: who it is billed to, what it is priced under, and
     what it holds (T23).

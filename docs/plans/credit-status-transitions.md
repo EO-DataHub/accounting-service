@@ -118,12 +118,12 @@ are proposals. A change to a name is a change to this plan.
 | Entry point | Kind | Purpose |
 |---|---|---|
 | `GET /workspaces/{workspace}/accounting/allowance` | HTTP | `{allowance, source}`. `source` is `default` or `override`. `allowance` is an exact decimal string, like `balance`, or `null` when unlimited. A workspace the service has never seen has the default. Any member |
-| `PUT /workspaces/{workspace}/accounting/allowance` | HTTP | Body `{allowance, reason}`. Sets an override. `allowance: null` sets it to unlimited. `hub_admin` |
-| `DELETE /workspaces/{workspace}/accounting/allowance?reason=...` | HTTP | Removes the override. The reason is a query parameter, because some clients and proxies drop the body of a `DELETE`. `hub_admin` |
+| `PUT /workspaces/{workspace}/accounting/allowance` | HTTP | Body `{allowance, reason}`. Sets an override. `allowance` is an exact decimal string, or `null` to set it to unlimited. Returns the new `{allowance, source}`, as the `GET` does. `hub_admin` |
+| `DELETE /workspaces/{workspace}/accounting/allowance?reason=...` | HTTP | Removes the override. The reason is a query parameter, because some clients and proxies drop the body of a `DELETE`. Returns the workspace's `{allowance, source}` after the removal. A workspace with no override is a 404, and nothing is recorded. `hub_admin` |
 | `GET /accounting/allowance/default` | HTTP | `{allowance}`. Any valid token |
-| `PUT /accounting/allowance/default` | HTTP | Body `{allowance, reason}`. `allowance` may not be `null`. `hub_admin` |
-| `billing-admin set-allowance WORKSPACE AMOUNT --reason` | CLI | Sets an override. `AMOUNT` may be `unlimited`. `--default` in place of a workspace sets the default, which may not be `unlimited` |
-| `billing-admin clear-allowance WORKSPACE --reason` | CLI | Removes an override |
+| `PUT /accounting/allowance/default` | HTTP | Body `{allowance, reason}`. `allowance` is an exact decimal string and may not be `null`. Returns the new `{allowance}`. `hub_admin` |
+| `billing-admin set-allowance WORKSPACE AMOUNT --reason` | CLI | Sets an override. `AMOUNT` may be `unlimited`. `--default` in place of a workspace sets the default, which may not be `unlimited`. `--by UUID` names the `hub_admin` responsible, as for `grant`. Without it the change has no actor |
+| `billing-admin clear-allowance WORKSPACE --reason` | CLI | Removes an override. An error if the workspace has none, and nothing is recorded. `--by` as for `set-allowance` |
 | `billing-admin allowance WORKSPACE` | CLI | Prints the effective allowance and every change, newest first, with actor, time and reason. `--default` for the default |
 | `billing-admin settle` | CLI | Works out every known workspace's status. Prints the transitions it would record. Writes only with `--commit` |
 | `billing-admin credit-status WORKSPACE` | CLI | Prints the workspace's transitions, newest first, with `previous_status`, `status`, `balance`, `allowance` and `published_at`. An unpublished transition shows `unpublished`. A workspace with no transition prints that it has none and exits 0. A printer over `credit_status_transitions` |
@@ -163,6 +163,11 @@ for other authorisation failures, which is 401 today.
   null` with `source: override`, and a later change to the default does not reach it.
 - **A12.** An unlimited default is a 422 on the HTTP write and an error from the CLI, and nothing
   is recorded.
+- **A13.** An allowance change made over HTTP records the token's `sub` as its actor. A token
+  whose `sub` is missing or is not a UUID is refused, and nothing is recorded. A change made
+  with the CLI records the `--by` UUID as its actor, or no actor without `--by`.
+- **A14.** Removing the override of a workspace that has none is a 404 over HTTP and an error
+  from the CLI, and nothing is recorded.
 
 ### Status
 
@@ -294,7 +299,12 @@ clean.
    after both (S12).
 4. **Allowance writes.** The `PUT` and `DELETE` endpoints, `set-allowance` and `clear-allowance`.
    Each settles before commit, and a change to the default settles every workspace without an
-   override. *Criteria: A2–A8, A11, A12, S5–S7, S14, the allowance half of S10.*
+   override. "Every workspace" is the set `billing-admin workspaces` lists, as for G3.
+   Decided 2026-12-09: the actor of an HTTP write is the token's `sub`, the Keycloak user ID.
+   The CLI takes an optional `--by`, as `grant` and `set-category` do (A13). Removing an
+   override that does not exist is refused, so a mistyped workspace name is noticed (A14).
+   *Criteria: A2–A8, A10–A14, S5–S7, S14, the allowance half of S10.* Done 2026-12-09. The A10
+   and S8 tests that stages 2 and 3 skipped now run.
 5. **Reads for the pages.** The four fields on the balance response and on `GET
    /accounting/workspaces`. Starts after PR #67 merges. *Criteria: R1–R4.*
 6. **Relay.** `TransitionRelay`, the ingester timer, the producer configuration, the two

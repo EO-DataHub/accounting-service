@@ -2,9 +2,13 @@
 
 From docs/plans/credit-status-transitions.md. Stage 3 covers S1-S4, S8, S9, S11-S13, S15, S16,
 and the ledger-writer half of S10: an ingested billing event, `billing-admin grant` and
-`billing-admin recharge`. The allowance writes are stage 4, so every workspace here has the
-default allowance of 100 that the migration seeds (A9), and a test that needs an override is
-skipped until then.
+`billing-admin recharge`. Unless a test sets one, every workspace has the default allowance of
+100 that the migration seeds (A9).
+
+Stage 4 adds the allowance writes, and with them S5-S7, S14, the allowance half of S10, and S8
+under an override. An allowance is changed only through the writers the plan names: over HTTP
+as a hub_admin whose token carries a `sub` (A13), or with `billing-admin set-allowance` and
+`clear-allowance`. Those tests are at the end of the module.
 
 **How a transition is observed.** Through `credit_status_transitions(session, workspace)` in
 `accounting_service.models`, which returns the workspace's recorded transitions oldest first,
@@ -59,6 +63,7 @@ from accounting_service import db, models
 from accounting_service.ingester.messager import AccountingIngesterMessager
 from accounting_service.models import BillingEvent, BillingItem, CreditLedgerTransaction
 from dev import billing_admin
+from tests.conftest import TOKEN_HUB_ADMIN_WITH_SUB
 from tests.integration.conftest import bemsg_to_pulsar_msg
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -486,7 +491,6 @@ def test_s8_a_balance_of_zero_or_more_is_in_credit_under_the_default(
     assert recorded(workspace) == []
 
 
-@pytest.mark.skip(reason="needs stage 4 writes: S8 under an allowance other than the default")
 @pytest.mark.parametrize(
     ("override", "granted", "debited", "expected"),
     [
@@ -498,6 +502,7 @@ def test_s8_a_balance_of_zero_or_more_is_in_credit_under_the_default(
 )
 def test_s8_status_under_an_override(
     client: TestClient,
+    authenticate_as: Callable[[dict[str, Any]], None],
     ingest: Callable[[str, int], None],
     grant: Callable[[str, int], None],
     recorded_statuses: Callable[[str], list[Transition]],
@@ -509,11 +514,12 @@ def test_s8_status_under_an_override(
     """S8. A negative balance within the allowance is in allowance, not overdrawn. A balance of
     zero or more is in credit, whatever the allowance.
 
-    Needs an override, set through `PUT /workspaces/{workspace}/accounting/allowance`, which is
-    stage 4. A zero allowance also checks the Behaviour rule that such a workspace is never in
-    allowance.
+    The override is set through `PUT /workspaces/{workspace}/accounting/allowance`, as a
+    hub_admin whose token has a `sub` (A13). A zero allowance also checks the Behaviour rule that
+    such a workspace is never in allowance.
     """
     workspace = "s8-override-workspace"
+    authenticate_as(TOKEN_HUB_ADMIN_WITH_SUB)
     response = client.put(
         f"/workspaces/{workspace}/accounting/allowance",
         json={"allowance": override, "reason": "s8"},
@@ -1031,3 +1037,363 @@ def test_s16_one_grant_from_overdrawn_to_zero_or_more_records_one_transition_to_
     listed = recorded(workspace)
     assert as_transitions(listed) == [(IN_CREDIT, OVERDRAWN), (OVERDRAWN, IN_CREDIT)]
     assert listed[-1].balance == Decimal(granted - ALLOWANCE - 1)
+
+
+# Stage 4: the allowance writers
+
+AUTH_HEADERS = {"Authorization": "Bearer your_mock_jwt_token_here"}
+REASON = "credit status test"
+
+WRITERS = [pytest.param("http", id="over-http"), pytest.param("cli", id="with-the-cli")]
+
+
+def succeeded(result: Result) -> None:
+    assert result.exit_code == 0, result.output
+
+
+def assert_written(response: Any) -> None:  # noqa: ANN401 - starlette returns httpx2's or httpx's Response
+    """A write succeeded. The plan fixes what a write returns, not its 2xx code."""
+    assert 200 <= response.status_code < 300, f"{response.status_code}: {response.text}"
+
+
+@pytest.fixture
+def hub_admin_api(client: TestClient, authenticate_as: Callable[[dict[str, Any]], None]) -> TestClient:
+    """The API as a hub_admin whose token has a `sub`, which an allowance write records (A13)."""
+    authenticate_as(TOKEN_HUB_ADMIN_WITH_SUB)
+    return client
+
+
+@pytest.fixture
+def set_override(
+    hub_admin_api: TestClient, billing_admin_cli: Callable[..., Result]
+) -> Callable[[str, str, str | None], None]:
+    """Set a workspace's override over `http` or with the `cli`. An amount of `None` is unlimited."""
+
+    def _set_override(via: str, workspace: str, amount: str | None) -> None:
+        if via == "http":
+            assert_written(
+                hub_admin_api.put(
+                    f"/workspaces/{workspace}/accounting/allowance",
+                    json={"allowance": amount, "reason": REASON},
+                    headers=AUTH_HEADERS,
+                )
+            )
+        else:
+            given = "unlimited" if amount is None else amount
+            succeeded(billing_admin_cli("set-allowance", workspace, given, "--reason", REASON))
+
+    return _set_override
+
+
+@pytest.fixture
+def clear_override(hub_admin_api: TestClient, billing_admin_cli: Callable[..., Result]) -> Callable[[str, str], None]:
+    """Remove a workspace's override over `http` or with the `cli`."""
+
+    def _clear_override(via: str, workspace: str) -> None:
+        if via == "http":
+            assert_written(
+                hub_admin_api.delete(
+                    f"/workspaces/{workspace}/accounting/allowance", params={"reason": REASON}, headers=AUTH_HEADERS
+                )
+            )
+        else:
+            succeeded(billing_admin_cli("clear-allowance", workspace, "--reason", REASON))
+
+    return _clear_override
+
+
+@pytest.fixture
+def set_default(hub_admin_api: TestClient, billing_admin_cli: Callable[..., Result]) -> Callable[[str, str], None]:
+    """Change the default allowance over `http` or with the `cli`."""
+
+    def _set_default(via: str, amount: str) -> None:
+        if via == "http":
+            assert_written(
+                hub_admin_api.put(
+                    "/accounting/allowance/default", json={"allowance": amount, "reason": REASON}, headers=AUTH_HEADERS
+                )
+            )
+        else:
+            succeeded(billing_admin_cli("set-allowance", "--default", amount, "--reason", REASON))
+
+    return _set_default
+
+
+# S5
+
+
+@pytest.mark.parametrize("via", WRITERS)
+def test_s5_raising_an_overdrawn_workspaces_override_to_cover_it_records_in_allowance(
+    ingest: Callable[[str, int], None],
+    set_override: Callable[[str, str, str | None], None],
+    recorded: Callable[[str], list[Any]],
+    via: str,
+) -> None:
+    """S5. Raising an overdrawn workspace's override until it is within the allowance records a
+    transition to `in_allowance`. The transition carries the balance and the new allowance."""
+    workspace = "s5-raised-workspace"
+    ingest(workspace, 150)
+
+    set_override(via, workspace, "200")
+
+    listed = recorded(workspace)
+    assert as_transitions(listed) == [(IN_CREDIT, OVERDRAWN), (OVERDRAWN, IN_ALLOWANCE)]
+    assert listed[-1].balance == Decimal(-150)
+    assert listed[-1].allowance == Decimal(200)
+
+
+@pytest.mark.parametrize("via", WRITERS)
+def test_s5_lowering_an_in_allowance_workspaces_override_past_it_records_overdrawn(
+    ingest: Callable[[str, int], None],
+    set_override: Callable[[str, str, str | None], None],
+    recorded: Callable[[str], list[Any]],
+    via: str,
+) -> None:
+    """S5. Lowering an in-allowance workspace's override until it is past the allowance records a
+    transition to `overdrawn`. The transition carries the balance and the new allowance."""
+    workspace = "s5-lowered-workspace"
+    ingest(workspace, 50)
+
+    set_override(via, workspace, "20")
+
+    listed = recorded(workspace)
+    assert as_transitions(listed) == [(IN_CREDIT, IN_ALLOWANCE), (IN_ALLOWANCE, OVERDRAWN)]
+    assert listed[-1].balance == Decimal(-50)
+    assert listed[-1].allowance == Decimal(20)
+
+
+@pytest.mark.parametrize(
+    ("granted", "debited", "override", "expected"),
+    [
+        pytest.param(10, 0, "0", [], id="in-credit-to-a-zero-allowance"),
+        pytest.param(10, 10, "0", [], id="balance-zero-to-a-zero-allowance"),
+        pytest.param(10, 0, None, [], id="in-credit-to-unlimited"),
+        pytest.param(0, 50, "1000", [(IN_CREDIT, IN_ALLOWANCE)], id="in-allowance-raised"),
+        pytest.param(0, 50, "50", [(IN_CREDIT, IN_ALLOWANCE)], id="in-allowance-lowered-to-exactly-the-balance"),
+        pytest.param(0, 50, None, [(IN_CREDIT, IN_ALLOWANCE)], id="in-allowance-to-unlimited"),
+        pytest.param(
+            0,
+            150,
+            "1000000",
+            [(IN_CREDIT, OVERDRAWN), (OVERDRAWN, IN_ALLOWANCE)],
+            id="overdrawn-raised-far-past-the-balance",
+        ),
+    ],
+)
+def test_s5_an_allowance_change_never_moves_a_workspace_to_or_from_in_credit(
+    ingest: Callable[[str, int], None],
+    grant: Callable[[str, int], None],
+    set_override: Callable[[str, str, str | None], None],
+    recorded_statuses: Callable[[str], list[Transition]],
+    granted: int,
+    debited: int,
+    override: str | None,
+    expected: list[Transition],
+) -> None:
+    """S5. An allowance change never moves a workspace to or from `in_credit`, because
+    `in_credit` depends on the balance alone. A raised allowance takes an overdrawn workspace to
+    `in_allowance` and no further, however far it is raised."""
+    workspace = "s5-in-credit-workspace"
+    if granted:
+        grant(workspace, granted)
+    if debited:
+        ingest(workspace, debited)
+
+    set_override("http", workspace, override)
+
+    assert recorded_statuses(workspace) == expected
+
+
+# S6
+
+
+@pytest.mark.parametrize("via", WRITERS)
+@pytest.mark.parametrize(
+    ("debited", "override", "on_removal"),
+    [
+        pytest.param(150, "200", Transition(IN_ALLOWANCE, OVERDRAWN), id="override-covered-it-the-default-does-not"),
+        pytest.param(150, None, Transition(IN_ALLOWANCE, OVERDRAWN), id="unlimited-covered-it-the-default-does-not"),
+        pytest.param(50, "20", Transition(OVERDRAWN, IN_ALLOWANCE), id="override-did-not-cover-it-the-default-does"),
+        pytest.param(50, "200", None, id="same-status-under-the-default"),
+    ],
+)
+def test_s6_removing_an_override_records_a_transition_if_the_default_gives_a_different_status(
+    ingest: Callable[[str, int], None],
+    set_override: Callable[[str, str, str | None], None],
+    clear_override: Callable[[str, str], None],
+    recorded: Callable[[str], list[Any]],
+    debited: int,
+    override: str | None,
+    on_removal: Transition | None,
+    via: str,
+) -> None:
+    """S6. Removing an override records a transition if the default gives a different status,
+    and none if it gives the same. The transition carries the default as its allowance."""
+    workspace = "s6-workspace"
+    ingest(workspace, debited)
+    set_override("http", workspace, override)
+    before = recorded(workspace)
+
+    clear_override(via, workspace)
+
+    listed = recorded(workspace)
+    if on_removal is None:
+        assert as_transitions(listed) == as_transitions(before)
+    else:
+        assert as_transitions(listed) == [*as_transitions(before), on_removal]
+        assert listed[-1].balance == Decimal(-debited)
+        assert listed[-1].allowance == Decimal(ALLOWANCE)
+
+
+# S7
+
+
+@pytest.mark.parametrize("via", WRITERS)
+def test_s7_a_change_to_the_default_settles_every_listed_workspace_without_an_override(
+    ingest: Callable[[str, int], None],
+    grant: Callable[[str, int], None],
+    set_override: Callable[[str, str, str | None], None],
+    set_default: Callable[[str, str], None],
+    recorded: Callable[[str], list[Any]],
+    billing_admin_cli: Callable[..., Result],
+    via: str,
+) -> None:
+    """S7. A change to the default records a transition for every workspace without an override
+    whose status changes, and none for workspaces with an override.
+
+    "Every workspace" is the set `billing-admin workspaces` lists (stage 4), so each workspace
+    here is checked to be on that list first. Each overridden workspace would change status at
+    one of the two changes if it followed the default. The transitions carry the new default.
+    """
+    follows = "s7-follows-workspace"
+    overdrawn = "s7-overdrawn-workspace"
+    in_credit = "s7-in-credit-workspace"
+    overridden_in_allowance = "s7-overridden-in-allowance-workspace"
+    overridden_overdrawn = "s7-overridden-overdrawn-workspace"
+    unlimited = "s7-unlimited-workspace"
+
+    ingest(follows, 50)  # in allowance under 100, overdrawn under 40, in allowance under 200
+    ingest(overdrawn, 150)  # overdrawn under 100 and 40, in allowance under 200
+    grant(in_credit, 10)
+    ingest(overridden_in_allowance, 50)
+    set_override("http", overridden_in_allowance, "100")
+    ingest(overridden_overdrawn, 150)
+    set_override("http", overridden_overdrawn, "100")
+    ingest(unlimited, 150)
+    set_override("http", unlimited, None)
+
+    every = [follows, overdrawn, in_credit, overridden_in_allowance, overridden_overdrawn, unlimited]
+    listing = billing_admin_cli("workspaces")
+    succeeded(listing)
+    assert set(every) <= set(listing.output.split()), listing.output
+    before = {workspace: as_transitions(recorded(workspace)) for workspace in every}
+
+    set_default(via, "40")
+
+    after_lowering = {workspace: recorded(workspace) for workspace in every}
+    assert as_transitions(after_lowering[follows]) == [*before[follows], (IN_ALLOWANCE, OVERDRAWN)]
+    assert after_lowering[follows][-1].balance == Decimal(-50)
+    assert after_lowering[follows][-1].allowance == Decimal(40)
+    for workspace in every:
+        if workspace != follows:
+            assert as_transitions(after_lowering[workspace]) == before[workspace], workspace
+
+    set_default(via, "200")
+
+    after_raising = {workspace: recorded(workspace) for workspace in every}
+    assert as_transitions(after_raising[follows]) == [
+        *before[follows],
+        (IN_ALLOWANCE, OVERDRAWN),
+        (OVERDRAWN, IN_ALLOWANCE),
+    ]
+    assert after_raising[follows][-1].allowance == Decimal(200)
+    assert as_transitions(after_raising[overdrawn]) == [*before[overdrawn], (OVERDRAWN, IN_ALLOWANCE)]
+    assert after_raising[overdrawn][-1].balance == Decimal(-150)
+    assert after_raising[overdrawn][-1].allowance == Decimal(200)
+    for workspace in [in_credit, overridden_in_allowance, overridden_overdrawn, unlimited]:
+        assert as_transitions(after_raising[workspace]) == before[workspace], workspace
+
+
+# S14
+
+
+@pytest.mark.parametrize("via", WRITERS)
+def test_s14_a_workspace_with_an_unlimited_override_is_never_overdrawn(
+    ingest: Callable[[str, int], None],
+    set_override: Callable[[str, str, str | None], None],
+    recorded: Callable[[str], list[Any]],
+    via: str,
+) -> None:
+    """S14. A workspace with an unlimited override records no transition to `overdrawn`, whatever
+    its balance. Below zero it is in allowance, and the transition carries `allowance: null`."""
+    workspace = "s14-unlimited-workspace"
+    set_override(via, workspace, None)
+
+    ingest(workspace, 1000)
+    ingest(workspace, 100000)
+
+    (transition,) = recorded(workspace)
+    assert (transition.previous_status, transition.status) == (IN_CREDIT, IN_ALLOWANCE)
+    assert transition.balance == Decimal(-1000)
+    assert transition.allowance is None
+
+
+@pytest.mark.parametrize("via", WRITERS)
+def test_s14_setting_an_overdrawn_workspaces_override_to_unlimited_records_in_allowance_with_null(
+    ingest: Callable[[str, int], None],
+    set_override: Callable[[str, str, str | None], None],
+    recorded: Callable[[str], list[Any]],
+    via: str,
+) -> None:
+    """S14. Setting an overdrawn workspace's override to unlimited records a transition to
+    `in_allowance` with `allowance: null`."""
+    workspace = "s14-overdrawn-workspace"
+    ingest(workspace, 150)
+
+    set_override(via, workspace, None)
+
+    listed = recorded(workspace)
+    assert as_transitions(listed) == [(IN_CREDIT, OVERDRAWN), (OVERDRAWN, IN_ALLOWANCE)]
+    assert listed[-1].balance == Decimal(-150)
+    assert listed[-1].allowance is None
+
+
+# S10, the allowance writers
+
+
+@pytest.mark.parametrize("via", WRITERS)
+@pytest.mark.parametrize("write", ["set-override", "remove-override", "set-default"])
+def test_s10_every_allowance_writer_settles(
+    ingest: Callable[[str, int], None],
+    set_override: Callable[[str, str, str | None], None],
+    clear_override: Callable[[str, str], None],
+    set_default: Callable[[str, str], None],
+    recorded_statuses: Callable[[str], list[Transition]],
+    write: str,
+    via: str,
+) -> None:
+    """S10, the allowance half. The allowance endpoints and the allowance commands, taking a
+    workspace across its allowance, each record a transition. They can only cross the allowance
+    (S5).
+
+    The guard ADR 0003 relies on: a new allowance writer adds a case here. The workspace starts
+    overdrawn under the default of 100. Setting an override or the default to 200 brings it
+    within; removing an override of 200 takes it past the default again.
+    """
+    workspace = f"s10-{write}-{via}-workspace"
+    ingest(workspace, 150)
+    if write == "remove-override":
+        set_override(via, workspace, "200")
+    before = recorded_statuses(workspace)
+
+    if write == "set-override":
+        set_override(via, workspace, "200")
+        expected = Transition(OVERDRAWN, IN_ALLOWANCE)
+    elif write == "remove-override":
+        clear_override(via, workspace)
+        expected = Transition(IN_ALLOWANCE, OVERDRAWN)
+    else:
+        set_default(via, "200")
+        expected = Transition(OVERDRAWN, IN_ALLOWANCE)
+
+    assert recorded_statuses(workspace) == [*before, expected]

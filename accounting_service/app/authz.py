@@ -124,6 +124,23 @@ def hub_admin_authz(token_payload: dict[str, Any]) -> dict[str, Any]:
     return token_payload
 
 
+def actor_of(token_payload: dict[str, Any]) -> UUID:
+    """The user a token belongs to: its `sub`, the Keycloak user ID.
+
+    Recorded as the actor of a write (A13). A token whose `sub` is missing or is not a UUID is
+    refused, so every write made over HTTP names who made it.
+    """
+    sub = token_payload.get("sub")
+
+    if isinstance(sub, str):
+        try:
+            return UUID(sub)
+        except ValueError:
+            pass
+
+    raise HTTPException(status_code=401, detail="The token does not identify a user")
+
+
 def account_authz(account_id: UUID, token_payload: dict[str, Any]) -> UUID:
     if is_hub_admin(token_payload):
         return account_id
