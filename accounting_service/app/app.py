@@ -23,12 +23,14 @@ from fastapi.responses import JSONResponse
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from sqlalchemy.orm import Session
 
+from accounting_service.allowance import OverrideChange, OverrideChangeKind
 from accounting_service.app.authz import MinTier, verifier
 from accounting_service.app.dependencies import (
     global_data_cache,
     pricing_instant,
     require_account,
     require_hub_admin,
+    require_hub_admin_actor,
     require_token,
     require_workspace,
     usage_data_cache,
@@ -40,19 +42,24 @@ from accounting_service.models import (
     BillingItem,
     CreditLedgerTransaction,
     DefaultAllowanceChange,
+    NoOverrideError,
     PagingCursorNotFound,
     PricingPolicy,
     UsageRow,
+    settle_credit_status,
     workspace_summaries,
 )
 
 from .models import (
+    NOT_BLANK,
     AllowanceAPIResult,
+    AllowanceOverrideRequest,
     BillingEventAPIResult,
     BillingItemAPIResult,
     BillingItemRateAPIResult,
     CreditBalanceAPIResult,
     DefaultAllowanceAPIResult,
+    DefaultAllowanceRequest,
     LedgerQuery,
     LedgerTransactionAPIResult,
     NoQuery,
@@ -166,6 +173,11 @@ def get_workspace_balance(
     )
 
 
+def _workspace_allowance(session: Session, workspace: str) -> AllowanceAPIResult:
+    effective = AllowanceOverrideChange.effective(session, workspace)
+    return AllowanceAPIResult(allowance=effective.allowance, source=effective.source)
+
+
 @app.get(
     "/workspaces/{workspace}/accounting/allowance",
     summary="Get a workspace's allowance",
@@ -186,8 +198,7 @@ def get_workspace_allowance(
 
     A workspace has the default allowance unless a hub admin set an override for it.
     """
-    effective = AllowanceOverrideChange.effective(session, workspace)
-    return AllowanceAPIResult(allowance=effective.allowance, source=effective.source)
+    return _workspace_allowance(session, workspace)
 
 
 # The default is the same for every caller, but it is cached as briefly as a workspace read
@@ -199,6 +210,92 @@ def get_workspace_allowance(
 )
 def get_default_allowance(session: SessionDep) -> DefaultAllowanceAPIResult:
     """Returns the default allowance: the allowance of every workspace with no override."""
+    return DefaultAllowanceAPIResult(allowance=DefaultAllowanceChange.current(session))
+
+
+# The allowance writes (stage 4). Each records the token's `sub` as its actor (A13) and settles
+# credit status before it commits (ADR 0003). None is cached.
+
+WorkspacePath = Annotated[
+    str,
+    Path(
+        title="EO DataHub workspace name",
+        description="The workspace whose allowance override changes.",
+        examples=["my-workspace"],
+    ),
+]
+ActorDep = Annotated[UUID, Depends(require_hub_admin_actor)]
+
+
+@app.put("/workspaces/{workspace}/accounting/allowance", summary="Set a workspace's allowance override")
+def set_workspace_allowance(
+    session: SessionDep, workspace: WorkspacePath, body: AllowanceOverrideRequest, actor: ActorDep
+) -> AllowanceAPIResult:
+    """Sets the workspace's allowance, in place of the default. Null sets it to unlimited.
+
+    Hub admins only. The workspace keeps this allowance until the override is removed, whatever
+    happens to the default. Returns the allowance now in force.
+    """
+    kind = OverrideChangeKind.UNLIMITED if body.allowance is None else OverrideChangeKind.SET
+    AllowanceOverrideChange.record(
+        session, workspace, OverrideChange(kind=kind, allowance=body.allowance), body.reason, actor
+    )
+    settle_credit_status(session, [workspace])
+    session.commit()
+
+    return _workspace_allowance(session, workspace)
+
+
+@app.delete(
+    "/workspaces/{workspace}/accounting/allowance",
+    summary="Remove a workspace's allowance override",
+    responses={HTTPStatus.NOT_FOUND: {"description": "The workspace has no override to remove"}},
+)
+def remove_workspace_allowance(
+    session: SessionDep,
+    workspace: WorkspacePath,
+    actor: ActorDep,
+    reason: Annotated[
+        str,
+        Query(
+            pattern=NOT_BLANK,
+            description=(
+                "Why the override is removed. Kept in the allowance history. A query parameter "
+                "because some clients and proxies drop the body of a DELETE."
+            ),
+        ),
+    ],
+) -> AllowanceAPIResult:
+    """Removes the workspace's override, so it has the default allowance again.
+
+    Hub admins only. A workspace with no override is a 404. Returns the allowance now in force.
+    """
+    try:
+        AllowanceOverrideChange.record(
+            session, workspace, OverrideChange(kind=OverrideChangeKind.REMOVED, allowance=None), reason, actor
+        )
+    except NoOverrideError as e:
+        raise HTTPException(status_code=HTTPStatus.NOT_FOUND, detail=str(e)) from None
+
+    settle_credit_status(session, [workspace])
+    session.commit()
+
+    return _workspace_allowance(session, workspace)
+
+
+@app.put("/accounting/allowance/default", summary="Set the default allowance")
+def set_default_allowance(
+    session: SessionDep, body: DefaultAllowanceRequest, actor: ActorDep
+) -> DefaultAllowanceAPIResult:
+    """Sets the default allowance: the allowance of every workspace with no override.
+
+    Hub admins only. It may not be unlimited. Every workspace that follows the default is
+    settled before the change commits, so any whose status it changes records a transition.
+    """
+    DefaultAllowanceChange.record(session, body.allowance, body.reason, actor)
+    settle_credit_status(session, AllowanceOverrideChange.workspaces_following_default(session))
+    session.commit()
+
     return DefaultAllowanceAPIResult(allowance=DefaultAllowanceChange.current(session))
 
 

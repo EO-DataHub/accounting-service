@@ -6,6 +6,16 @@ Usage is now charged in credits. A billing event that arrives over Pulsar is pri
 the pricing policy in force and written to an append-only ledger, and a workspace has a
 balance.
 
+- **Hub admins can now change allowances** (T16).
+  - `PUT /workspaces/{workspace}/accounting/allowance` sets a workspace's override, and `null`
+    sets it to unlimited.
+  - `DELETE` on the same path removes the override, with the reason as a query parameter.
+  - `PUT /accounting/allowance/default` sets the default.
+  - `billing-admin set-allowance` and `clear-allowance` do the same from the command line.
+
+  Every change needs a reason and records who made it: the token's `sub` over HTTP, or `--by`
+  from the command line. Removing an override from a workspace that has none is refused. Each
+  write works out the credit status again before it commits, for every workspace it reaches.
 - **`eodhp-utils` is now v0.1.16,** which adds `WorkspaceCreditStatusTransition`, the
   message a credit status transition will be published as (T16).
 - **Every write to a balance now records a change of credit status** (T16). A workspace is

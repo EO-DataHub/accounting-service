@@ -8,6 +8,7 @@ from fastapi import Depends, HTTPException, Query, Response
 from accounting_service.app.authz import (
     MinTier,
     account_authz,
+    actor_of,
     decode_jwt_token,
     hub_admin_authz,
     is_hub_admin,
@@ -34,6 +35,11 @@ def require_account(account_id: UUID, token_payload: TokenDep) -> UUID:
 
 def require_hub_admin(token_payload: TokenDep) -> dict[str, Any]:
     return hub_admin_authz(token_payload)
+
+
+def require_hub_admin_actor(token_payload: TokenDep) -> UUID:
+    """Assert the caller is a hub admin, and return who they are, for the record of a write."""
+    return actor_of(hub_admin_authz(token_payload))
 
 
 def require_token(token_payload: TokenDep) -> dict[str, Any]:

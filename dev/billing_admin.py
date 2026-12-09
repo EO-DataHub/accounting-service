@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from sqlmodel import col
 
 from accounting_service import db, models
-from accounting_service.allowance import OverrideChangeKind
+from accounting_service.allowance import OverrideChange, OverrideChangeKind
 from accounting_service.pricing import RateCard, UnratedSKUError, price_usage
 from accounting_service.timestamps import as_utc
 
@@ -442,6 +442,120 @@ def allowance(session: Session, workspace: str | None, show_default: bool) -> No
         console.print(table)
     else:
         console.print(f"[blue]{workspace}[/blue] has never had an override")
+
+
+def _parse_reason(reason: str) -> str:
+    if not reason.strip():
+        raise ValueError("Give a reason: it is kept in the allowance history")
+
+    return reason
+
+
+def _parse_allowance(amount: str) -> Decimal | None:
+    """An allowance as typed: a non-negative number of credits, or `unlimited` for None."""
+    if amount == "unlimited":
+        return None
+
+    try:
+        allowance = Decimal(amount)
+    except InvalidOperation:
+        raise ValueError(f"[blue]{amount}[/blue] is not a number or 'unlimited'") from None
+
+    if not allowance.is_finite() or allowance < 0:
+        raise ValueError(f"An allowance is a number of credits, 0 or more, not [blue]{amount}[/blue]")
+
+    return allowance
+
+
+# noinspection unresolved-references
+@cli.command("set-allowance")
+@click.pass_obj
+@click.argument("workspace", help="Workspace whose override to set. Leave out with --default", required=False)
+@click.argument("amount", help="Credits, or 'unlimited'", required=False)
+@click.option("--default", "set_default", help="Set the default allowance instead of an override", is_flag=True)
+@click.option("-r", "--reason", help="Why. Kept in the allowance history", required=True)
+@click.option("--by", help="UUID of the hub admin responsible", type=str, required=False)
+@handle_errors
+def set_allowance(
+    session: Session, workspace: str | None, amount: str | None, set_default: bool, reason: str, by: str | None
+) -> None:
+    """
+    Sets a workspace's allowance override, or the default allowance.
+
+    `set-allowance WORKSPACE AMOUNT` sets an override, which the workspace keeps whatever
+    happens to the default. `AMOUNT` may be `unlimited`: the workspace is then never overdrawn.
+
+    `set-allowance --default AMOUNT` sets the default, the allowance of every workspace with no
+    override. It may not be `unlimited`.
+
+    Every workspace the change reaches has its credit status settled before it commits.
+    """
+    if set_default:
+        if amount is not None or workspace is None:
+            raise ValueError("With --default, give only the amount")
+        amount, workspace = workspace, None
+    elif workspace is None or amount is None:
+        raise ValueError("Give a workspace and an amount, or --default and an amount")
+
+    allowance = _parse_allowance(amount)
+    reason = _parse_reason(reason)
+    created_by = UUID(by) if by else None
+
+    if workspace is None:
+        if allowance is None:
+            raise ValueError("The default allowance may not be unlimited")
+
+        models.DefaultAllowanceChange.record(session, allowance, reason, created_by)
+        models.settle_credit_status(session, models.AllowanceOverrideChange.workspaces_following_default(session))
+        session.commit()
+        console.print(f"[green]The default allowance is now {_format_allowance(allowance)}.[/green]")
+        return
+
+    kind = OverrideChangeKind.UNLIMITED if allowance is None else OverrideChangeKind.SET
+    models.AllowanceOverrideChange.record(
+        session, workspace, OverrideChange(kind=kind, allowance=allowance), reason, created_by
+    )
+    models.settle_credit_status(session, [workspace])
+    session.commit()
+    console.print(f"[green]The allowance of {workspace} is now {_format_allowance(allowance)}.[/green]")
+
+
+# noinspection unresolved-references
+@cli.command("clear-allowance")
+@click.pass_obj
+@click.argument("workspace", help="Workspace whose override to remove")
+@click.option("-r", "--reason", help="Why. Kept in the allowance history", required=True)
+@click.option("--by", help="UUID of the hub admin responsible", type=str, required=False)
+@handle_errors
+def clear_allowance(session: Session, workspace: str, reason: str, by: str | None) -> None:
+    """
+    Removes a workspace's allowance override, so it has the default allowance again.
+
+    An error if the workspace has no override. The removal stays in the history that
+    `allowance` lists.
+    """
+    reason = _parse_reason(reason)
+    created_by = UUID(by) if by else None
+
+    try:
+        models.AllowanceOverrideChange.record(
+            session,
+            workspace,
+            OverrideChange(kind=OverrideChangeKind.REMOVED, allowance=None),
+            reason,
+            created_by,
+        )
+    except models.NoOverrideError as e:
+        raise ValueError(str(e)) from None
+
+    models.settle_credit_status(session, [workspace])
+    session.commit()
+
+    effective = models.AllowanceOverrideChange.effective(session, workspace)
+    console.print(
+        f"[green]Removed the override of {workspace}. "
+        f"Its allowance is the default, {_format_allowance(effective.allowance)}.[/green]"
+    )
 
 
 # noinspection unresolved-references

@@ -266,6 +266,19 @@ class DefaultAllowanceChange(SQLModel, table=True):
         """Every change to the default, newest first."""
         return session.execute(select(cls).order_by(col(cls.recorded_at).desc())).scalars().all()
 
+    @classmethod
+    def record(cls, session: Session, allowance: Decimal, reason: str, created_by: UUID | None) -> Self:
+        """Record a new default. Does not settle or commit.
+
+        The caller settles every workspace that follows the default
+        (`AllowanceOverrideChange.workspaces_following_default`) before it commits (ADR 0003).
+        """
+        change = cls(allowance=allowance, reason=reason, created_by=created_by)
+        session.add(change)
+        session.flush()
+
+        return change
+
 
 class AllowanceOverrideChange(SQLModel, table=True):
     """One change to a workspace's allowance override: set to an amount, set to unlimited, or
@@ -327,6 +340,59 @@ class AllowanceOverrideChange(SQLModel, table=True):
             DefaultAllowanceChange.current(session),
             latest.as_override_change() if latest is not None else None,
         )
+
+    @classmethod
+    def record(
+        cls,
+        session: Session,
+        workspace: str,
+        change: OverrideChange,
+        reason: str,
+        created_by: UUID | None,
+    ) -> Self:
+        """Record a change to the workspace's override. Does not settle or commit (ADR 0003).
+
+        Removing an override when none is in force raises NoOverrideError and records nothing
+        (A14). The workspace lock is taken before that check, so two concurrent removals cannot
+        both pass it.
+        """
+        lock_workspace(session, workspace)
+
+        if change.kind == OverrideChangeKind.REMOVED:
+            latest = cls.latest(session, workspace)
+            if latest is None or latest.kind == OverrideChangeKind.REMOVED:
+                raise NoOverrideError(f"{workspace} has no allowance override to remove")
+
+        row = cls(
+            workspace=workspace,
+            kind=change.kind,
+            allowance=change.allowance,
+            reason=reason,
+            created_by=created_by,
+        )
+        session.add(row)
+        session.flush()
+
+        return row
+
+    @classmethod
+    def workspaces_following_default(cls, session: Session) -> list[str]:
+        """Every known workspace (`WorkspaceAccount.known_workspaces`) with no override in
+        force, sorted. These are the workspaces a change to the default reaches (S7)."""
+        latest = (
+            select(col(cls.workspace), col(cls.kind))
+            .distinct(col(cls.workspace))
+            .order_by(col(cls.workspace), col(cls.recorded_at).desc())
+            .subquery()
+        )
+        overridden = select(latest.c.workspace).where(latest.c.kind != OverrideChangeKind.REMOVED)
+        known = WorkspaceAccount.known_workspaces_query().subquery()
+
+        return sorted(session.execute(select(known.c.workspace).where(known.c.workspace.not_in(overridden))).scalars())
+
+
+class NoOverrideError(LookupError):
+    """A removal of a workspace's override when none is in force (A14)."""
 
 
 class BillingItemBase(SQLModel):
@@ -1872,6 +1938,16 @@ class CreditStatusTransition(SQLModel, table=True):
 _CREDIT_STATUS_LOCK = 0x7416
 
 
+def lock_workspace(session: Session, workspace: str) -> None:
+    """Take the per-workspace advisory lock, held until the transaction ends.
+
+    `settle_credit_status` takes it, and so does any writer that must read and then write a
+    workspace's state without another writer in between. Taking it twice in one transaction is
+    harmless.
+    """
+    session.execute(select(func.pg_advisory_xact_lock(_CREDIT_STATUS_LOCK, func.hashtext(workspace))))
+
+
 def settle_credit_status(session: Session, workspaces: Iterable[str]) -> None:
     """Record a transition for each workspace whose credit status has changed. Does not commit.
 
@@ -1885,7 +1961,7 @@ def settle_credit_status(session: Session, workspaces: Iterable[str]) -> None:
     writers that touch the same workspaces cannot deadlock.
     """
     for workspace in sorted(set(workspaces)):
-        session.execute(select(func.pg_advisory_xact_lock(_CREDIT_STATUS_LOCK, func.hashtext(workspace))))
+        lock_workspace(session, workspace)
 
         balance = CreditLedgerTransaction.balance(session, workspace)
         allowance = AllowanceOverrideChange.effective(session, workspace).allowance
