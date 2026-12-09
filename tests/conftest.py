@@ -23,6 +23,13 @@ TOKEN_HUB_ADMIN: dict[str, Any] = {
     "realm_access": {"roles": ["user", "hub_admin"]},
 }
 
+# The Keycloak user ID of a hub_admin, for the allowance writes (T16 stage 4), which
+# record the token's `sub` as the actor and refuse a token without one (A13). The other tokens
+# carry no `sub` because nothing else reads it; a test that needs one adds it.
+HUB_ADMIN_SUB = "6a0f5b3e-8c1d-4e2a-9b7f-3d5c1e9a2b40"
+
+TOKEN_HUB_ADMIN_WITH_SUB: dict[str, Any] = TOKEN_HUB_ADMIN | {"sub": HUB_ADMIN_SUB}
+
 TOKEN_MEMBER: dict[str, Any] = {
     "workspaces": ["workspace1"],
     "realm_access": {"roles": ["user"]},
