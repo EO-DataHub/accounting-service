@@ -28,7 +28,7 @@ x-app: &app
 
 services:
   db:
-    image: postgres:17@sha256:67f41722b7a8cbdb868a44a4995c846eddfdc2973bccb291ce937dce88ad5675
+    image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
     volumes:
       - db-data:/var/lib/postgresql/data
     environment:
