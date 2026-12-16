@@ -21,6 +21,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from accounting_service.allowance import AllowanceSource
 from accounting_service.app.app import app
 from accounting_service.app.models import (
     BillingEventAPIResult,
@@ -32,6 +33,7 @@ from accounting_service.app.models import (
     UsageQuery,
     WorkspaceSummaryAPIResult,
 )
+from accounting_service.credit_status import CreditStatus
 from accounting_service.models import (
     BillingEvent,
     BillingItem,
@@ -450,6 +452,10 @@ def a_summary(**overrides: Any) -> WorkspaceSummary:  # noqa: ANN401 - each fiel
         "assigned_category": "standard",
         "balance": Decimal("989.20"),
         "total_granted": Decimal(1000),
+        "allowance": Decimal(100),
+        "allowance_source": AllowanceSource.DEFAULT,
+        "status": CreditStatus.IN_CREDIT,
+        "status_since": None,
     }
     return WorkspaceSummary(**(fields | overrides))
 
@@ -486,6 +492,10 @@ class TestWorkspaceSummaryAPIResult:
             "balance": "989.20",
             "as_of": "2025-06-16T09:00:00Z",
             "total_granted": "1000",
+            "allowance": "100",
+            "allowance_source": "default",
+            "status": "in_credit",
+            "status_since": None,
         }
 
     def test_last_usage_is_not_published(self) -> None:

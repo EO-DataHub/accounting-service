@@ -16,6 +16,7 @@ from pydantic import (
 )
 
 from accounting_service.allowance import AllowanceSource
+from accounting_service.credit_status import CreditStatus
 from accounting_service.models import (
     BillingItemBase,
     CreditLedgerTransaction,
@@ -524,6 +525,44 @@ class PricingPolicyAPIResult(BaseModel):
         )
 
 
+# The four fields the pages show beside a balance (stage 5). The balance read and the hub-admin
+# list carry them alike, so both say the same thing about a workspace (R4).
+StandingAllowance = Annotated[
+    ExactDecimal | None,
+    Field(
+        description=(
+            "The allowance in force: how far below zero the balance may go before the workspace "
+            "is overdrawn, in credits, as an exact decimal string. Null when unlimited."
+        ),
+        examples=["100"],
+    ),
+]
+StandingAllowanceSource = Annotated[
+    AllowanceSource,
+    Field(
+        description="`override` if a hub admin set the workspace's allowance, `default` if it follows the default.",
+        examples=["default"],
+    ),
+]
+StandingStatus = Annotated[
+    CreditStatus,
+    Field(
+        description=(
+            "The workspace's credit status: `in_credit` at a balance of zero or more, "
+            "`in_allowance` below zero but within the allowance, `overdrawn` past it."
+        ),
+        examples=["in_credit"],
+    ),
+]
+StandingStatusSince = Annotated[
+    UtcTimestamp | None,
+    Field(
+        description=("When the workspace entered its credit status. Null if it has been in credit all along."),
+        examples=["2026-09-09T13:34:22Z"],
+    ),
+]
+
+
 class CreditBalanceAPIResult(BaseModel):
     """A workspace's credit balance, and the time it was true."""
 
@@ -545,6 +584,10 @@ class CreditBalanceAPIResult(BaseModel):
             examples=["2026-09-09T13:34:22Z"],
         ),
     ]
+    allowance: StandingAllowance
+    allowance_source: StandingAllowanceSource
+    status: StandingStatus
+    status_since: StandingStatusSince
 
 
 class AllowanceAPIResult(BaseModel):
@@ -692,6 +735,10 @@ class WorkspaceSummaryAPIResult(BaseModel):
             examples=["1000"],
         ),
     ]
+    allowance: StandingAllowance
+    allowance_source: StandingAllowanceSource
+    status: StandingStatus
+    status_since: StandingStatusSince
 
     @classmethod
     def of(cls, summary: WorkspaceSummary, as_of: datetime) -> "WorkspaceSummaryAPIResult":

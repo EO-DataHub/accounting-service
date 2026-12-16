@@ -306,7 +306,7 @@ clean.
    *Criteria: A2–A8, A10–A14, S5–S7, S14, the allowance half of S10.* Done 2026-12-09. The A10
    and S8 tests that stages 2 and 3 skipped now run.
 5. **Reads for the pages.** The four fields on the balance response and on `GET
-   /accounting/workspaces`. Starts after PR #67 merges. *Criteria: R1–R4.*
+   /accounting/workspaces`. Starts after PR #67 merges. *Criteria: R1–R4.* Done 2026-12-09.
 6. **Relay.** `TransitionRelay`, the ingester timer, the producer configuration, the two
    settings and `billing-admin resend-status`. *Criteria: P1–P10.*
 7. **Go-live sweep.** `billing-admin settle`. *Criteria: G1–G3.*
