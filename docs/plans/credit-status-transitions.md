@@ -1,6 +1,7 @@
 ---
 title: Overdrawn workspaces and credit status transitions
-status: proposed
+status: done
+completed: 2026-12-16, in accounting-service PRs #82 to #87, #90 and #91, and eodhp-utils v0.1.16
 task: T16, re-scoped
 author: John Donovan
 date: 2026-10-28
@@ -321,7 +322,7 @@ clean.
    `workspace_budget` and `budget_breach_notification` in the schema doc, record in D4 that a
    future block reads status over HTTP rather than from Pulsar, set T16's status in
    the scoping doc, and update `pending-backend-endpoints.md`. Add the setting and topic to the
-   README, and mark this plan done.
+   README, and mark this plan done. Done 2026-12-16.
 
 ## Out of scope
 
