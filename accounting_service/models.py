@@ -2004,8 +2004,9 @@ def lock_workspace(session: Session, workspace: str) -> None:
     session.execute(select(func.pg_advisory_xact_lock(_CREDIT_STATUS_LOCK, func.hashtext(workspace))))
 
 
-def settle_credit_status(session: Session, workspaces: Iterable[str]) -> None:
-    """Record a transition for each workspace whose credit status has changed. Does not commit.
+def settle_credit_status(session: Session, workspaces: Iterable[str]) -> list[CreditStatusTransition]:
+    """Record a transition for each workspace whose credit status has changed, and return them.
+    Does not commit.
 
     Every writer of a balance or an allowance calls this before it commits, passing each
     workspace it touched (ADR 0003).
@@ -2016,6 +2017,8 @@ def settle_credit_status(session: Session, workspaces: Iterable[str]) -> None:
     line record exactly one transition (S12). Workspaces are locked in sorted order, so two
     writers that touch the same workspaces cannot deadlock.
     """
+    recorded: list[CreditStatusTransition] = []
+
     for workspace in sorted(set(workspaces)):
         lock_workspace(session, workspace)
 
@@ -2027,16 +2030,18 @@ def settle_credit_status(session: Session, workspaces: Iterable[str]) -> None:
         previous = latest.status if latest is not None else INITIAL_STATUS
 
         if status != previous:
-            session.add(
-                CreditStatusTransition(
-                    workspace=workspace,
-                    status=status,
-                    previous_status=previous,
-                    balance=balance,
-                    allowance=allowance,
-                )
+            transition = CreditStatusTransition(
+                workspace=workspace,
+                status=status,
+                previous_status=previous,
+                balance=balance,
+                allowance=allowance,
             )
+            session.add(transition)
             session.flush()
+            recorded.append(transition)
+
+    return recorded
 
 
 def credit_status_transitions(session: Session, workspace: str) -> Sequence[CreditStatusTransition]:

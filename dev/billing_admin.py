@@ -559,6 +559,40 @@ def clear_allowance(session: Session, workspace: str, reason: str, by: str | Non
 
 
 # noinspection unresolved-references
+@cli.command("settle")
+@click.pass_obj
+@click.option("--commit", is_flag=True, help="Record the transitions. Without it, nothing is written")
+@handle_errors
+def settle(session: Session, commit: bool) -> None:
+    """
+    Works out every known workspace's credit status, and prints the transitions that brings.
+
+    For go-live. Every writer settles the workspaces it touches, so in normal running this finds
+    nothing. Balances written before credit status existed have no status recorded, and this is
+    what records it. Run it without `--commit` first and read who would be announced: each
+    transition recorded goes out on the relay's next tick.
+
+    It covers every workspace `workspaces` lists. Each is locked while it is worked out, and the
+    locks are held until the run ends, so the ingester's writes to those workspaces wait for it.
+    """
+    transitions = models.settle_credit_status(session, models.WorkspaceAccount.known_workspaces(session))
+
+    for transition in transitions:
+        console.print(
+            f"{transition.workspace}: {transition.previous_status} -> {transition.status} "
+            f"(balance {transition.balance}, allowance {_format_allowance(transition.allowance)})",
+            soft_wrap=True,
+        )
+
+    if commit:
+        session.commit()
+        console.print(f"[green]Recorded {len(transitions)} transitions.[/green]")
+    else:
+        session.rollback()
+        console.print(f"{len(transitions)} transitions would be recorded. Run with --commit to record them.")
+
+
+# noinspection unresolved-references
 @cli.command("resend-status")
 @click.pass_obj
 @click.argument("workspace", help="Workspace whose latest transition to send again", required=False)

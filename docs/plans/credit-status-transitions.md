@@ -315,7 +315,8 @@ clean.
    Ticks are serialised by one advisory lock, taken without waiting, so two relays cannot
    interleave and break the order within a workspace (P7). Done 2026-12-16, except the timer
    thread itself, which no test drives: the tests call `tick` directly.
-7. **Go-live sweep.** `billing-admin settle`. *Criteria: G1–G3.*
+7. **Go-live sweep.** `billing-admin settle`. *Criteria: G1–G3.* Done 2026-12-16. The dry
+   run settles and then rolls back, so it reports exactly what `--commit` would record.
 8. **Documentation.** Update the eodhp-guide design docs: amend D4, D5 and D9, replace
    `workspace_budget` and `budget_breach_notification` in the schema doc, record in D4 that a
    future block reads status over HTTP rather than from Pulsar, set T16's status in
