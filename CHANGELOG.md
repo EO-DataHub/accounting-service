@@ -6,6 +6,15 @@ Usage is now charged in credits. A billing event that arrives over Pulsar is pri
 the pricing policy in force and written to an append-only ledger, and a workspace has a
 balance.
 
+- **The ingester now publishes credit status transitions** (T16, ADR 0002). A relay thread
+  sends each recorded transition to `workspace-credit-status-transitions`, keyed by workspace,
+  as a `WorkspaceCreditStatusTransition`. It runs every `TRANSITION_RELAY_INTERVAL` seconds
+  (default 5), and `PULSAR_TOPIC_CREDIT_STATUS_TRANSITIONS` changes the topic. A send that fails
+  stops the tick, and the transition goes out first on the next one. This is the service's first
+  Pulsar producer: a deployment needs permission to produce to that topic.
+- **New: `billing-admin resend-status WORKSPACE`** (or `--all`). The relay sends the latest
+  transition again, with its original `uuid`, on its next tick. `credit-status` still shows when
+  it was first published.
 - **The balance read and `GET /accounting/workspaces` now say where a workspace stands**
   (T16). Each carries `allowance` and `allowance_source`, as the allowance read reports them, and
   `status` with `status_since`: the workspace's credit status and when it entered it, or

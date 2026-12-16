@@ -1,8 +1,11 @@
 import logging
+import threading
 from typing import Any
 
 import click
-from eodhp_utils.runner import log_component_version, run, setup_logging
+from eodhp_utils.pulsar.messages import WorkspaceCreditStatusTransition
+from eodhp_utils.runner import get_pulsar_client, log_component_version, run, setup_logging
+from pulsar.schema import JsonSchema
 
 from accounting_service import db
 from accounting_service.configuration import ConfigurationError
@@ -11,6 +14,8 @@ from accounting_service.ingester.messager import (
     ConsumptionSampleRateIngesterMessager,
     WorkspaceSettingsIngesterMessager,
 )
+from accounting_service.relay import start_relay_thread
+from accounting_service.settings import get_settings
 
 
 def load_config_file(filename: str = "/etc/eodh/accounting.conf") -> None:
@@ -43,6 +48,18 @@ def cli(takeover: bool, verbose: int, config_file: str, pulsar_url: str | None =
         "workspace-settings": WorkspaceSettingsIngesterMessager(),
         "billing-events-consumption-rate-samples": ConsumptionSampleRateIngesterMessager(),
     }
+    # The relay's producer comes from the runner's own client: get_pulsar_client keeps one per
+    # process, and `run` below picks up this one. It is created with the listener-thread count
+    # `run` uses by default, so creating it first changes nothing about consumption.
+    settings = get_settings()
+    producer = get_pulsar_client(pulsar_url=pulsar_url).create_producer(
+        settings.PULSAR_TOPIC_CREDIT_STATUS_TRANSITIONS,
+        # pulsar-client annotates `schema` with the type of its default, BytesSchema, though it
+        # takes any Schema.
+        schema=JsonSchema(WorkspaceCreditStatusTransition),  # pyright: ignore[reportArgumentType]
+    )
+    start_relay_thread(db.get_sessionmaker(), producer, settings.TRANSITION_RELAY_INTERVAL, threading.Event())
+
     run(
         messagers,
         "accounting-ingester",

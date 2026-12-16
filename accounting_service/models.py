@@ -1918,9 +1918,21 @@ class CreditStatusTransition(SQLModel, table=True):
         default=None,
         sa_type=TIMESTAMP(timezone=True),  # pyright: ignore[reportArgumentType]
     )
+    # Set by `billing-admin resend-status` and cleared when the relay sends the row again. Kept
+    # apart from `published_at`, so that still says when the transition was first published (P9).
+    resend_requested_at: datetime | None = SQLModelField(
+        default=None,
+        sa_type=TIMESTAMP(timezone=True),  # pyright: ignore[reportArgumentType]
+    )
 
     __table_args__ = (
         Index("credit_status_transition_workspace_recorded_index", "workspace", "recorded_at"),
+        # The relay's poll, every few seconds: only the rows it has still to send.
+        Index(
+            "credit_status_transition_due_index",
+            "recorded_at",
+            postgresql_where=text("published_at IS NULL OR resend_requested_at IS NOT NULL"),
+        ),
         CheckConstraint("status <> previous_status", name="is_a_change"),
         CheckConstraint("allowance >= 0", name="allowance_is_not_negative"),
     )
@@ -1935,6 +1947,44 @@ class CreditStatusTransition(SQLModel, table=True):
         return session.execute(
             select(cls).where(col(cls.workspace) == workspace).order_by(col(cls.recorded_at).desc()).limit(1)
         ).scalar_one_or_none()
+
+    @classmethod
+    def due(cls, session: Session) -> Sequence[Self]:
+        """The transitions the relay has to send: unpublished, or asked to be resent. Oldest first."""
+        return (
+            session.execute(
+                select(cls)
+                .where(or_(col(cls.published_at).is_(None), col(cls.resend_requested_at).is_not(None)))
+                .order_by(col(cls.recorded_at))
+            )
+            .scalars()
+            .all()
+        )
+
+    def mark_published(self, at: datetime) -> None:
+        """Record that the relay sent this transition. A resend keeps the first `published_at`."""
+        if self.published_at is None:
+            self.published_at = at
+        self.resend_requested_at = None
+
+    @classmethod
+    def request_resend(cls, session: Session, workspaces: Iterable[str] | None = None) -> Sequence[Self]:
+        """Ask the relay to send the latest transition of each workspace again (P9, P10).
+
+        With no workspaces, every workspace with a transition. Records no new transition. Returns
+        the transitions marked, one per workspace that has one.
+        """
+        latest = select(cls).distinct(col(cls.workspace)).order_by(col(cls.workspace), col(cls.recorded_at).desc())
+        if workspaces is not None:
+            latest = latest.where(col(cls.workspace).in_(list(workspaces)))
+
+        transitions = session.execute(latest).scalars().all()
+        now = datetime.now(UTC)
+        for transition in transitions:
+            transition.resend_requested_at = now
+        session.flush()
+
+        return transitions
 
 
 # Namespaces the per-workspace advisory lock, so it cannot collide with another feature's
