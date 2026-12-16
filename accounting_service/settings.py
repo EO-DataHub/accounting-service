@@ -1,7 +1,7 @@
 import os
 from functools import lru_cache
 
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings
 from sqlalchemy import URL
 
@@ -30,6 +30,11 @@ class Settings(BaseSettings):
     # to start without it; dev/local_api.py, which does not verify tokens, does not (T24).
     KEYCLOAK_BASE_URL: str | None = None
     KEYCLOAK_REALM: str = "eodhp"
+
+    # The credit status relay in the ingester (T16, ADR 0002): the seconds between ticks, and
+    # the topic it sends transitions to.
+    TRANSITION_RELAY_INTERVAL: float = Field(default=5, gt=0)
+    PULSAR_TOPIC_CREDIT_STATUS_TRANSITIONS: str = "workspace-credit-status-transitions"
 
     model_config = {"env_file": env_file}
 

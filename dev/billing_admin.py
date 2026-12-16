@@ -559,6 +559,38 @@ def clear_allowance(session: Session, workspace: str, reason: str, by: str | Non
 
 
 # noinspection unresolved-references
+@cli.command("resend-status")
+@click.pass_obj
+@click.argument("workspace", help="Workspace whose latest transition to send again", required=False)
+@click.option("--all", "every", help="Every workspace with a transition, instead of one", is_flag=True)
+@handle_errors
+def resend_status(session: Session, workspace: str | None, every: bool) -> None:
+    """
+    Sends a workspace's latest credit status transition again, through the ingester's relay.
+
+    For a consumer that missed or could not handle the original, for example one updated to
+    understand a new status. The message is the same, `uuid` included, so a consumer that saw it
+    already deduplicates it. No new transition is recorded, and `credit-status` still shows when
+    it was first published. It goes out on the relay's next tick, so the ingester must be running.
+
+    Give a workspace, or `--all` for every workspace that has a transition.
+    """
+    if (workspace is None) == (not every):
+        raise ValueError("Give a workspace or --all, not both and not neither")
+
+    transitions = models.CreditStatusTransition.request_resend(session, None if every else [workspace])
+
+    if workspace is not None and not transitions:
+        raise ValueError(f"[blue]{workspace}[/blue] has no credit status transition to send")
+
+    session.commit()
+
+    for transition in transitions:
+        console.print(f"{transition.workspace}: {transition.status} (transition {transition.uuid})")
+    console.print(f"[green]{len(transitions)} transitions will be sent on the relay's next tick.[/green]")
+
+
+# noinspection unresolved-references
 @cli.command("credit-status")
 @click.pass_obj
 @click.argument("workspace", help="Workspace whose credit status transitions to show")

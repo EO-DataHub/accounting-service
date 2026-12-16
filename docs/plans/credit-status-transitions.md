@@ -130,7 +130,7 @@ are proposals. A change to a name is a change to this plan.
 | `settle_credit_status(session, workspaces)` | Python | In `accounting_service.models`. Records any transitions for the given workspace names. Does not commit (ADR 0003) |
 | `credit_status_transitions(session, workspace)` | Python | In `accounting_service.models`. The workspace's recorded transitions, oldest first. Each carries the message contract's fields (`uuid`, `workspace`, `status`, `previous_status`, `balance`, `allowance`, `at`), with `balance` and `allowance` as `Decimal` and `allowance` `None` when unlimited, plus `published_at`, `None` until the relay sends it. Tests assert on this rather than on the command's text |
 | `credit_status(balance, allowance)` | Python | In `accounting_service.credit_status`. The pure rule in Behaviour: the status for a balance and an allowance, `None` meaning unlimited |
-| `TransitionRelay.tick(session, producer)` | Python | Sends unpublished transitions and marks them published. The ingester calls it on a timer |
+| `TransitionRelay.tick(session, producer)` | Python | In `accounting_service.relay`. Sends unpublished transitions, and any whose resend was requested, oldest first, and marks them published. Commits before it returns, and returns how many it sent. `producer` is a `pulsar.Producer` made with `JsonSchema(WorkspaceCreditStatusTransition)`: the relay calls `producer.send(message, partition_key=workspace)`, and a send that raises has failed. A tick that finds another relay's tick in progress sends nothing and returns 0. The ingester calls it on a timer |
 | `TRANSITION_RELAY_INTERVAL` | Setting | Seconds between relay ticks. Default 5 |
 | `PULSAR_TOPIC_CREDIT_STATUS_TRANSITIONS` | Setting | The topic the relay sends to. Default `workspace-credit-status-transitions`. One topic, not a list, because a producer has one destination |
 | `billing-admin resend-status WORKSPACE` | CLI | Sends the workspace's latest transition again through the relay. `--all` in place of a workspace does it for every workspace with a transition |
@@ -308,7 +308,13 @@ clean.
 5. **Reads for the pages.** The four fields on the balance response and on `GET
    /accounting/workspaces`. Starts after PR #67 merges. *Criteria: R1–R4.* Done 2026-12-09.
 6. **Relay.** `TransitionRelay`, the ingester timer, the producer configuration, the two
-   settings and `billing-admin resend-status`. *Criteria: P1–P10.*
+   settings and `billing-admin resend-status`. *Criteria: P1–P10.* Decided 2026-12-16: the
+   relay runs on a thread in the ingester, with a producer made from the runner's shared Pulsar
+   client, so `eodhp-utils` does not change. A resend is a request recorded on the transition
+   row and cleared when the relay sends it, so `published_at` keeps the first publication (P9).
+   Ticks are serialised by one advisory lock, taken without waiting, so two relays cannot
+   interleave and break the order within a workspace (P7). Done 2026-12-16, except the timer
+   thread itself, which no test drives: the tests call `tick` directly.
 7. **Go-live sweep.** `billing-admin settle`. *Criteria: G1–G3.*
 8. **Documentation.** Update the eodhp-guide design docs: amend D4, D5 and D9, replace
    `workspace_budget` and `budget_breach_notification` in the schema doc, record in D4 that a
