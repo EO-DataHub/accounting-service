@@ -6,6 +6,10 @@ Usage is now charged in credits. A billing event that arrives over Pulsar is pri
 the pricing policy in force and written to an append-only ledger, and a workspace has a
 balance.
 
+- **New: `billing-admin settle`**, the go-live sweep (T16). It works out every known workspace's
+  credit status and prints the transitions that brings, recording them only with `--commit`.
+  Balances written before credit status existed have no status recorded; this records it. A
+  second run records nothing.
 - **The ingester now publishes credit status transitions** (T16, ADR 0002). A relay thread
   sends each recorded transition to `workspace-credit-status-transitions`, keyed by workspace,
   as a `WorkspaceCreditStatusTransition`. It runs every `TRANSITION_RELAY_INTERVAL` seconds
