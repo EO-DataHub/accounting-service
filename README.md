@@ -222,6 +222,40 @@ A category with no multiplier in the policy is not an error. Usage prices under 
 
 Recategorising changes what happens next. Charges already written keep the category they were priced under.
 
+### Set a workspace's allowance
+
+The allowance is how far below zero a workspace's balance may go before the workspace is overdrawn. Every workspace has the default, 100 credits, unless a hub admin sets an override for it:
+
+```commandline
+uv run billing-admin set-allowance my-workspace 500 --reason "Grant pending"
+uv run billing-admin set-allowance my-workspace unlimited --reason "Platform team"
+uv run billing-admin clear-allowance my-workspace --reason "Grant arrived"
+uv run billing-admin set-allowance --default 150 --reason "Agreed at review"
+```
+
+Add `--by UUID` to record which hub admin made the change. `uv run billing-admin allowance my-workspace` shows the allowance in force and every change to it. The API has the same writes for a `hub_admin`: `PUT` and `DELETE /workspaces/{workspace}/accounting/allowance`, and `PUT /accounting/allowance/default`.
+
+### Follow a workspace's credit status
+
+A workspace is `in_credit` at a balance of 0 or more, `in_allowance` below 0 but within its allowance, and `overdrawn` past it. Every write to a balance or an allowance works the status out again, and records a transition when it changes. `uv run billing-admin credit-status my-workspace` lists them.
+
+The ingester publishes each transition to Pulsar as a `WorkspaceCreditStatusTransition` (from `eodhp-utils`), keyed by workspace. The API and `billing-admin` do not publish: their transitions wait for the ingester. If the ingester stops, transitions wait in the database and go out when it starts again.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `PULSAR_TOPIC_CREDIT_STATUS_TRANSITIONS` | `workspace-credit-status-transitions` | The topic the ingester publishes transitions to. The ingester needs permission to produce to it |
+| `TRANSITION_RELAY_INTERVAL` | `5` | Seconds between the ingester's checks for transitions to publish |
+
+To send a workspace's latest transition again, for example to a consumer that missed it, run `uv run billing-admin resend-status my-workspace`, or `--all` for every workspace. The message keeps its original `uuid`.
+
+### Record credit status at go-live
+
+Balances written before credit status existed have no status recorded. After a deployment that adds it:
+
+1. Run `uv run billing-admin recharge --commit` to charge any unpriced events. Without `--commit` it only reports them.
+2. Run `uv run billing-admin settle` and read which workspaces would be announced.
+3. Run `uv run billing-admin settle --commit` to record them. The ingester then publishes them.
+
 ### Walk through the whole path locally
 
 This exercises configuration, pricing, the ledger and the read endpoints. Start the whole stack, which includes Pulsar, the ingester and the API:
