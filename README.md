@@ -250,11 +250,22 @@ To send a workspace's latest transition again, for example to a consumer that mi
 
 ### Record credit status at go-live
 
-Balances written before credit status existed have no status recorded. After a deployment that adds it:
+Balances written before credit status existed have no status recorded. After a deployment that adds it, run these in the environment's ingester pod, where the code matches the migrated schema:
 
-1. Run `uv run billing-admin recharge --commit` to charge any unpriced events. Without `--commit` it only reports them.
-2. Run `uv run billing-admin settle` and read which workspaces would be announced.
-3. Run `uv run billing-admin settle --commit` to record them. The ingester then publishes them.
+1. Run `uv run --no-sync billing-admin recharge` to see the unpriced events. It writes nothing.
+2. Run `uv run --no-sync billing-admin recharge --commit` to charge them. Each batch records the transitions its debits bring before it commits, so this records most of the go-live transitions. On a large backlog it runs for hours: start it with `nohup` and follow the progress lines it prints to stderr after each batch.
+3. Run `uv run --no-sync billing-admin settle` to see what is left. It finds workspaces that went below 0 from charges made before the deployment, which the recharge did not touch. It often finds nothing.
+4. If step 3 lists any transitions, run `uv run --no-sync billing-admin settle --commit` to record them.
+5. Check that the ingester published them. Every row should have `published_at` set:
+
+   ```sql
+   SELECT status, previous_status, count(*) AS rows,
+          count(*) FILTER (WHERE published_at IS NULL) AS unsent
+   FROM credit_status_transition
+   GROUP BY 1, 2 ORDER BY 1, 2;
+   ```
+
+   The ingester also logs `Sent N credit status transitions`, but only when it runs with `-vv` or higher.
 
 ### Walk through the whole path locally
 
