@@ -1,4 +1,5 @@
 import json
+import time
 from bisect import bisect_right
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -22,6 +23,9 @@ from accounting_service.timestamps import as_utc
 
 console = Console(stderr=False)
 error_console = Console(stderr=True)
+# Progress for long-running commands. Plain, and on stderr like errors, so stdout holds only
+# the result.
+progress_console = Console(stderr=True)
 
 
 def handle_errors(fn: Callable) -> Callable:
@@ -753,6 +757,11 @@ def recharge(
 
         return policies[bucket]
 
+    # A run over a large backlog takes hours and prints its report only at the end, so each
+    # batch reports progress. To stderr, so the report on stdout stays clean for a pipe.
+    batches = 0
+    began = time.monotonic()
+
     while True:
         events = models.BillingEvent.find_uncharged_events(
             session,
@@ -817,6 +826,13 @@ def recharge(
             # Per batch rather than once at the end, so an interrupted run keeps the work it
             # did and the next run resumes from the events still uncharged.
             session.commit()
+
+        batches += 1
+        elapsed = time.monotonic() - began
+        progress = f"Batch {batches:,}: {seen:,} events in {elapsed:,.0f}s ({seen / max(elapsed, 0.001):,.0f}/s)"
+        if commit:
+            progress += f", committed, {len(debited):,} workspaces settled"
+        progress_console.print(progress, highlight=False)
 
         if len(events) < batch:
             break
