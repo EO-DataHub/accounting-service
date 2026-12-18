@@ -6,6 +6,8 @@ Usage is now charged in credits. A billing event that arrives over Pulsar is pri
 the pricing policy in force and written to an append-only ledger, and a workspace has a
 balance.
 
+- **`billing-admin recharge` reports progress after each batch,** on stderr: the events seen so far,
+  the elapsed time and the rate. The final report on stdout is unchanged.
 - **New: `billing-admin settle`**, the go-live sweep (T16). It works out every known workspace's
   credit status and prints the transitions that brings, recording them only with `--commit`.
   Balances written before credit status existed have no status recorded; this records it. A

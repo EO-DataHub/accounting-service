@@ -245,6 +245,23 @@ class TestRecharge:
         assert only.uuid == first.uuid
         assert only.credits == first.credits
 
+    def test_each_batch_reports_progress_on_stderr(
+        self, db_session: Session, recharge: Callable[..., None], capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A large backlog takes hours, and the report comes only at the end. Progress goes to
+        stderr, so stdout still holds only the report."""
+        a_policy_rating(db_session, SKU, "0.5")
+        for day in (1, 2, 3):
+            an_event(db_session, SKU, when=datetime(2025, 6, day, tzinfo=UTC))
+
+        recharge(commit=True, batch=2)
+
+        captured = capsys.readouterr()
+        assert "Batch 1: 2 events" in captured.err
+        assert "Batch 2: 3 events" in captured.err
+        assert "workspaces settled" in captured.err
+        assert "Batch" not in captured.out
+
     def test_running_it_twice_charges_once(self, db_session: Session, recharge: Callable[..., None]) -> None:
         """The property that makes an interrupted run safe to repeat."""
         a_policy_rating(db_session, SKU, "0.5")
