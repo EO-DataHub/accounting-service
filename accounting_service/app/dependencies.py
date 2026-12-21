@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from datetime import UTC, datetime
+from http import HTTPStatus
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -40,6 +41,18 @@ def require_hub_admin(token_payload: TokenDep) -> dict[str, Any]:
 def require_hub_admin_actor(token_payload: TokenDep) -> UUID:
     """Assert the caller is a hub admin, and return who they are, for the record of a write."""
     return actor_of(hub_admin_authz(token_payload))
+
+
+def require_hub_admin_granter(token_payload: TokenDep) -> UUID:
+    """Assert the caller is a hub admin, and return who they are, for the record of a grant.
+
+    As `require_hub_admin_actor`, except that a valid token that is not a hub admin's is a 403
+    rather than a 401: the caller is known, and is not allowed.
+    """
+    if not is_hub_admin(token_payload):
+        raise HTTPException(status_code=HTTPStatus.FORBIDDEN, detail="Must be a hub admin")
+
+    return actor_of(token_payload)
 
 
 def require_token(token_payload: TokenDep) -> dict[str, Any]:
