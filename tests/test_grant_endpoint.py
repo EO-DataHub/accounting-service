@@ -64,7 +64,7 @@ def grant_url(workspace: str = "workspace1", grant_id: object = None) -> str:
         pytest.param(VALID_BODY, "not-a-uuid", id="grant-id-not-a-uuid"),
     ],
 )
-def test_stage1_a_bad_grant_request_is_a_422(
+def test_grant_bad_request_is_a_422(
     api: TestClient,
     authenticate_as: Callable[[dict[str, Any]], None],
     body: dict[str, Any],
@@ -86,7 +86,7 @@ def test_stage1_a_bad_grant_request_is_a_422(
         pytest.param(TOKEN_OWNER | {"workspaces-owned": ["workspace1"]}, id="owner-of-the-workspace"),
     ],
 )
-def test_stage1_a_user_who_is_not_a_hub_admin_cannot_grant(
+def test_grant_by_a_user_who_is_not_a_hub_admin_is_a_403(
     api: TestClient, authenticate_as: Callable[[dict[str, Any]], None], token: dict[str, Any]
 ) -> None:
     authenticate_as(token | {"sub": str(uuid4())})
@@ -96,7 +96,7 @@ def test_stage1_a_user_who_is_not_a_hub_admin_cannot_grant(
     assert response.status_code == 403, response.text
 
 
-def test_stage1_a_grant_without_a_token_is_a_401(api: TestClient) -> None:
+def test_grant_without_a_token_is_a_401(api: TestClient) -> None:
     response = api.put(grant_url(), json=VALID_BODY)
 
     assert response.status_code == 401, response.text

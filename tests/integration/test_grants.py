@@ -90,17 +90,15 @@ def debit(session: Session, workspace: str, credits: Decimal) -> None:
     session.commit()
 
 
-def test_stage1_a_hub_admin_grant_is_recorded_once_and_returns_201_with_the_new_balance(
-    api: TestClient, db_session: Session
-) -> None:
+def test_grant_is_recorded_once_and_a_repeat_returns_the_same_grant(api: TestClient, db_session: Session) -> None:
     CreditLedgerTransaction.record_grant(db_session, workspace=WORKSPACE, credits=Decimal("10.5"), reason="earlier")
     db_session.commit()
     grant_id = uuid4()
 
-    response = put_grant(api, grant_id, credits="250.125", reason="welcome credits")
+    first = put_grant(api, grant_id, credits="250.125", reason="welcome credits")
 
-    assert response.status_code == 201, response.text
-    body = response.json()
+    assert first.status_code == 201, first.text
+    body = first.json()
     assert body["uuid"] == str(grant_id)
     assert body["workspace"] == WORKSPACE
     assert body["credits"] == "250.125"
@@ -117,20 +115,12 @@ def test_stage1_a_hub_admin_grant_is_recorded_once_and_returns_201_with_the_new_
     assert recorded[0].created_by == UUID(HUB_ADMIN_SUB)
     assert balance(db_session) == Decimal("260.625")
 
-
-def test_stage1_repeating_the_same_grant_returns_200_with_the_same_grant_and_the_balance_unchanged(
-    api: TestClient, db_session: Session
-) -> None:
-    grant_id = uuid4()
-    first = put_grant(api, grant_id)
-    assert first.status_code == 201, first.text
-
-    again = put_grant(api, grant_id)
+    again = put_grant(api, grant_id, credits="250.125", reason="welcome credits")
 
     assert again.status_code == 200, again.text
     assert again.json() == first.json()
-    assert len(ledger(db_session)) == 1
-    assert balance(db_session) == Decimal(250)
+    assert len(ledger(db_session)) == 2
+    assert balance(db_session) == Decimal("260.625")
 
 
 @pytest.mark.parametrize(
@@ -141,7 +131,7 @@ def test_stage1_repeating_the_same_grant_returns_200_with_the_same_grant_and_the
         pytest.param({"reason": "top-up"}, id="another-reason"),
     ],
 )
-def test_stage1_reusing_a_grant_id_with_different_content_is_a_409_and_changes_nothing(
+def test_grant_id_reused_with_different_content_is_a_409_and_changes_nothing(
     api: TestClient, db_session: Session, conflicting: dict[str, str]
 ) -> None:
     grant_id = uuid4()
@@ -156,7 +146,7 @@ def test_stage1_reusing_a_grant_id_with_different_content_is_a_409_and_changes_n
     assert balance(db_session, OTHER_WORKSPACE) == Decimal(0)
 
 
-def test_stage1_reusing_the_id_of_a_transaction_that_is_not_a_grant_is_a_409_and_changes_nothing(
+def test_grant_id_of_a_transaction_that_is_not_a_grant_is_a_409_and_changes_nothing(
     api: TestClient, db_session: Session
 ) -> None:
     debit(db_session, WORKSPACE, Decimal(40))
@@ -177,7 +167,7 @@ def test_stage1_reusing_the_id_of_a_transaction_that_is_not_a_grant_is_a_409_and
         pytest.param(Decimal(40), "in_allowance", id="from-in-allowance"),
     ],
 )
-def test_stage1_a_grant_back_above_zero_records_an_in_credit_transition_in_the_same_commit(
+def test_grant_back_above_zero_records_an_in_credit_transition_in_the_same_commit(
     api: TestClient, db_session: Session, debited: Decimal, status_before: str
 ) -> None:
     workspace = f"transition-{status_before}"
@@ -203,7 +193,7 @@ def test_stage1_a_grant_back_above_zero_records_an_in_credit_transition_in_the_s
     assert statuses(db_session, workspace)[-1] == (status_before, "in_credit")
 
 
-def test_stage2_billing_admin_grant_with_the_same_id_twice_grants_once(
+def test_billing_admin_grant_with_the_same_id_twice_grants_once(
     billing_admin_cli: Callable[..., Result], db_session_factory: sessionmaker[Session]
 ) -> None:
     grant_id = uuid4()
