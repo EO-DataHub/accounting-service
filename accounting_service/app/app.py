@@ -31,7 +31,6 @@ from accounting_service.app.dependencies import (
     require_account,
     require_hub_admin,
     require_hub_admin_actor,
-    require_hub_admin_granter,
     require_token,
     require_workspace,
     usage_data_cache,
@@ -338,13 +337,14 @@ def grant_workspace_credits(
         ),
     ],
     body: GrantRequest,
-    actor: Annotated[UUID, Depends(require_hub_admin_granter)],
+    actor: ActorDep,
     response: Response,
 ) -> GrantAPIResult:
     """Grants credits to a workspace, and returns the grant with the workspace's new balance.
 
     Hub admins only. 201 when the grant is made. Repeating it with the same id and content is a
-    200 that returns the same grant and changes nothing.
+    200 that returns the same grant and changes nothing. The balance in a repeat's response is
+    the workspace's balance now, not its balance just after the original grant.
     """
     try:
         transaction, created = grant_credits(session, grant_id, workspace, body.credits, body.reason, created_by=actor)

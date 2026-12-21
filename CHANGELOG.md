@@ -6,6 +6,11 @@ Usage is now charged in credits. A billing event that arrives over Pulsar is pri
 the pricing policy in force and written to an append-only ledger, and a workspace has a
 balance.
 
+- **Refusals are now 403, not 401.** A valid token that is not allowed what it asks for (no
+  access to the workspace, too low a tier in it, not the account owner, not a hub admin, or
+  `?at=` without the hub admin role) gets 403 Forbidden on every endpoint. A missing or invalid
+  token, or one that names no user, is still a 401. This changes what existing clients see: one
+  that handles only 401 must treat 403 as a refusal too.
 - **Hub admins can now grant credits over HTTP.** `PUT /workspaces/{workspace}/accounting/grants/{grant_id}`
   takes `credits` and `reason`, records the token's `sub` as who made the grant, works out the
   credit status again in the same commit, and returns the grant with the new balance. The client

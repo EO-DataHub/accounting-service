@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from enum import IntEnum
 from functools import lru_cache
+from http import HTTPStatus
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -108,10 +109,10 @@ def workspace_authz(workspace: str, token_payload: dict[str, Any], min_tier: Min
     tier = resolve_workspace_tier(workspace, token_payload)
 
     if tier is None:
-        raise HTTPException(status_code=401, detail="Access to this workspace is not allowed")
+        raise HTTPException(status_code=HTTPStatus.FORBIDDEN, detail="Access to this workspace is not allowed")
 
     if tier < min_tier:
-        raise HTTPException(status_code=401, detail=f"Must be a workspace {min_tier.name.lower()}")
+        raise HTTPException(status_code=HTTPStatus.FORBIDDEN, detail=f"Must be a workspace {min_tier.name.lower()}")
 
     return workspace
 
@@ -119,7 +120,7 @@ def workspace_authz(workspace: str, token_payload: dict[str, Any], min_tier: Min
 def hub_admin_authz(token_payload: dict[str, Any]) -> dict[str, Any]:
     """For reads that span every workspace, so that no workspace tier can grant them."""
     if not is_hub_admin(token_payload):
-        raise HTTPException(status_code=401, detail="Must be a hub admin")
+        raise HTTPException(status_code=HTTPStatus.FORBIDDEN, detail="Must be a hub admin")
 
     return token_payload
 
@@ -146,7 +147,7 @@ def account_authz(account_id: UUID, token_payload: dict[str, Any]) -> UUID:
         return account_id
 
     if str(account_id) not in _claim_list(token_payload, "billing-accounts"):
-        raise HTTPException(status_code=401, detail="Must be the account owner")
+        raise HTTPException(status_code=HTTPStatus.FORBIDDEN, detail="Must be the account owner")
 
     return account_id
 
