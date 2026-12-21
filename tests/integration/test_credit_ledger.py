@@ -1002,4 +1002,4 @@ class TestTheLedgerEndpoint:
         """Same tier check as every other read under /workspaces/{workspace}/."""
         authenticate_as(TOKEN_STRANGER)
 
-        assert client.get(f"/workspaces/{WORKSPACE}/accounting/ledger").status_code == 401
+        assert client.get(f"/workspaces/{WORKSPACE}/accounting/ledger").status_code == 403

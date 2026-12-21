@@ -100,3 +100,18 @@ def test_grant_without_a_token_is_a_401(api: TestClient) -> None:
     response = api.put(grant_url(), json=VALID_BODY)
 
     assert response.status_code == 401, response.text
+
+
+@pytest.mark.parametrize(
+    "sub",
+    [pytest.param(None, id="no-sub"), pytest.param("not-a-uuid", id="sub-not-a-uuid")],
+)
+def test_grant_by_a_hub_admin_whose_token_names_no_user_is_a_401(
+    api: TestClient, authenticate_as: Callable[[dict[str, Any]], None], sub: str | None
+) -> None:
+    claims = {key: value for key, value in TOKEN_HUB_ADMIN_WITH_SUB.items() if key != "sub"}
+    authenticate_as(claims if sub is None else claims | {"sub": sub})
+
+    response = api.put(grant_url(), json=VALID_BODY, headers=AUTH_HEADERS)
+
+    assert response.status_code == 401, response.text

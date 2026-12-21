@@ -4,7 +4,9 @@ Validation and authorisation are in tests/test_grant_endpoint.py. Every request 
 as a hub admin whose token carries a `sub`, which the grant records as `created_by`.
 """
 
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
@@ -12,24 +14,33 @@ from uuid import UUID, uuid4
 import pytest
 from click.testing import CliRunner, Result
 from fastapi.testclient import TestClient
-from sqlalchemy import Connection
+from sqlalchemy import Connection, Engine, text
 from sqlalchemy.orm import Session, sessionmaker
 from sqlmodel import col, select
+from testcontainers.community.postgres import PostgresContainer
 
 from accounting_service import db, models
 from accounting_service.models import CreditLedgerTransaction
 from dev import billing_admin
 from tests.conftest import HUB_ADMIN_SUB, TOKEN_HUB_ADMIN_WITH_SUB
+from tests.integration.conftest import migrated_database
 
 AUTH_HEADERS = {"Authorization": "Bearer not-checked"}
 WORKSPACE = "grant-workspace"
 OTHER_WORKSPACE = "other-grant-workspace"
+CONCURRENT_GRANTS_DATABASE = "concurrent_grants"
 
 
 @pytest.fixture
 def api(client: TestClient, authenticate_as: Callable[[dict[str, Any]], None]) -> TestClient:
     authenticate_as(TOKEN_HUB_ADMIN_WITH_SUB)
     return client
+
+
+@pytest.fixture(scope="module")
+def committing_engine(postgres_container: PostgresContainer) -> Iterator[Engine]:
+    with migrated_database(postgres_container, CONCURRENT_GRANTS_DATABASE) as engine:
+        yield engine
 
 
 @pytest.fixture
@@ -209,3 +220,50 @@ def test_billing_admin_grant_with_the_same_id_twice_grants_once(
         assert [row.uuid for row in rows] == [grant_id]
         assert rows[0].reason == "cli top-up"
         assert balance(session) == Decimal(75)
+
+
+def wait_until_a_session_waits_on_a_lock(engine: Engine, timeout: float = 10) -> None:
+    deadline = time.monotonic() + timeout
+    with engine.connect() as connection:
+        while time.monotonic() < deadline:
+            waiting = connection.execute(
+                text("SELECT count(*) FROM pg_stat_activity WHERE datname = :db AND wait_event_type = 'Lock'"),
+                {"db": CONCURRENT_GRANTS_DATABASE},
+            ).scalar_one()
+            if waiting:
+                return
+            connection.rollback()
+            time.sleep(0.05)
+    pytest.fail("the second grant never waited on the first")
+
+
+def test_grant_under_one_id_from_two_sessions_at_once_is_recorded_once(committing_engine: Engine) -> None:
+    """The second session inserts while the first holds its insert uncommitted, so its own
+    look-up found nothing and the primary key is what stops a second row.
+    """
+    grant_id = uuid4()
+    workspace = "concurrent-grant-workspace"
+    grant = {"grant_id": grant_id, "workspace": workspace, "credits": Decimal(250), "reason": "welcome credits"}
+
+    def grant_in_its_own_session() -> tuple[UUID, str, Decimal, str, bool]:
+        with Session(committing_engine) as session:
+            transaction, created = models.grant_credits(session, **grant)
+            session.commit()
+            return transaction.uuid, transaction.workspace, transaction.credits, transaction.reason, created
+
+    with Session(committing_engine) as first, ThreadPoolExecutor(max_workers=1) as pool:
+        first_grant, first_created = models.grant_credits(first, **grant)
+        first_seen = (first_grant.uuid, first_grant.workspace, first_grant.credits, first_grant.reason)
+
+        second = pool.submit(grant_in_its_own_session)
+        wait_until_a_session_waits_on_a_lock(committing_engine)
+        first.commit()
+
+        *second_seen, second_created = second.result(timeout=30)
+
+    assert (first_created, second_created) == (True, False)
+    assert tuple(second_seen) == first_seen
+    with Session(committing_engine) as session:
+        rows = ledger(session, workspace)
+        assert [row.uuid for row in rows] == [grant_id]
+        assert balance(session, workspace) == Decimal(250)

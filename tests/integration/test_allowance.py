@@ -327,12 +327,12 @@ def test_a7_a_non_member_is_refused_the_allowance(
     token: dict[str, Any],
     workspace: str,
 ) -> None:
-    """A7, read half. A non-member is refused. Refused is 401, as for other authorisation failures."""
+    """A7, read half. A non-member is refused. Refused is 403, as for other authorisation failures."""
     claims(token)
 
     response = api.get(workspace_allowance(workspace), headers=AUTH_HEADERS)
 
-    assert response.status_code == 401
+    assert response.status_code == 403
 
 
 # A8, read half
@@ -757,7 +757,7 @@ def test_a7_only_a_hub_admin_can_set_or_remove_an_override(
     method: str,
 ) -> None:
     """A7. A workspace owner, a workspace admin or a plain member who tries to set or remove an
-    allowance is refused. A non-member is refused. Refused is 401.
+    allowance is refused. A non-member is refused. Refused is 403.
 
     Each token carries a `sub`, so the refusal is for the role and not for a missing actor (A13).
     The workspace has an override first, set by a hub_admin, so that a removal has something to
@@ -772,7 +772,7 @@ def test_a7_only_a_hub_admin_can_set_or_remove_an_override(
     else:
         response = delete_override(api, workspace, "a7-attempt")
 
-    assert response.status_code == 401, response.text
+    assert response.status_code == 403, response.text
     assert history(workspace) == before
 
 
@@ -795,14 +795,14 @@ def test_a8_only_a_hub_admin_can_set_the_default(
     history: Callable[[str | None], str],
     token: dict[str, Any],
 ) -> None:
-    """A8. Only a `hub_admin` can set the default. Anyone else is refused, with 401, and nothing
+    """A8. Only a `hub_admin` can set the default. Anyone else is refused, with 403, and nothing
     is recorded. Each token carries a `sub`, so the refusal is for the role (A13)."""
     before = history(None)
     claims(with_sub(token))
 
     response = put_default(api, "150", "a8-attempt")
 
-    assert response.status_code == 401, response.text
+    assert response.status_code == 403, response.text
     assert history(None) == before
     assert as_decimal(read_default(api)["allowance"]) == SEEDED_DEFAULT
 
