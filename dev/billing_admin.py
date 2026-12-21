@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from functools import wraps
 from io import StringIO
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import rich_click as click
 from rich.console import Console
@@ -59,8 +59,10 @@ def cli(ctx: click.Context) -> None:
     Rates are not set here. A pricing policy covers every rate at once (D3) and is minted by
     loading the configuration document, which is reviewed and versioned.
 
-    `grant` and `set-category` are privileged writes with no HTTP endpoint yet, so they are
-    reachable by anyone who can reach the database - the same footing as the rest of this tool.
+    Its writes are reachable by anyone who can reach the database - the same footing as the
+    rest of this tool. `grant` makes the same grant as `PUT
+    /workspaces/{workspace}/accounting/grants/{grant_id}`, which only hub admins may call.
+    `set-category` has no HTTP endpoint yet.
     """
     ctx.obj = session = Session(db.get_engine())
 
@@ -217,8 +219,9 @@ def update_item(session: Session, sku: str, name: str | None, unit: str | None) 
 @click.option("-a", "--amount", help="Credits to add. Must be positive", required=True)
 @click.option("-r", "--reason", help="Why. Recorded on the transaction for the audit log", required=True)
 @click.option("--by", help="UUID of the hub admin responsible", type=str, required=False)
+@click.option("--id", "grant_id", help="UUID for the grant, so a re-run grants once", type=str, required=False)
 @handle_errors
-def grant(session: Session, workspace: str, amount: str, reason: str, by: str | None) -> None:
+def grant(session: Session, workspace: str, amount: str, reason: str, by: str | None, grant_id: str | None) -> None:
     """
     Grants credits to a workspace.
 
@@ -227,8 +230,9 @@ def grant(session: Session, workspace: str, amount: str, reason: str, by: str | 
     The amount must be positive. Taking credits back is a reversal, which references the
     transaction it corrects and belongs to T17.
 
-    A grant is not idempotent, so re-running this after an error you are unsure about will
-    double the credits.
+    Without `--id` a grant is not idempotent, so re-running this after an error you are unsure
+    about will double the credits. With `--id`, a re-run with the same workspace, amount and
+    reason grants nothing more, and an id already used for anything else is refused.
     """
     try:
         credits = Decimal(amount)
@@ -238,18 +242,29 @@ def grant(session: Session, workspace: str, amount: str, reason: str, by: str | 
     if credits <= 0:
         raise ValueError(f"Grant amount must be positive, not [blue]{credits}[/blue]")
 
-    transaction = models.CreditLedgerTransaction.record_grant(
+    try:
+        transaction_id = UUID(grant_id) if grant_id else uuid4()
+    except ValueError:
+        raise ValueError(f"[blue]{grant_id}[/blue] is not a UUID") from None
+
+    transaction, created = models.grant_credits(
         session,
+        grant_id=transaction_id,
         workspace=workspace,
         credits=credits,
         reason=reason,
         created_by=UUID(by) if by else None,
     )
-    models.settle_credit_status(session, [workspace])
     session.commit()
 
     balance = models.CreditLedgerTransaction.balance(session, workspace)
-    console.print(f"[green]Granted {credits} credits to {workspace}. Balance is now {balance}.[/green]")
+    if created:
+        console.print(f"[green]Granted {credits} credits to {workspace}. Balance is now {balance}.[/green]")
+    else:
+        console.print(
+            f"[yellow]Already granted {credits} credits to {workspace} under this id; nothing more granted. "
+            f"Balance is {balance}.[/yellow]"
+        )
     console.print(f"Transaction {transaction.uuid}")
 
 

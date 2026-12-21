@@ -6,6 +6,14 @@ Usage is now charged in credits. A billing event that arrives over Pulsar is pri
 the pricing policy in force and written to an append-only ledger, and a workspace has a
 balance.
 
+- **Hub admins can now grant credits over HTTP.** `PUT /workspaces/{workspace}/accounting/grants/{grant_id}`
+  takes `credits` and `reason`, records the token's `sub` as who made the grant, works out the
+  credit status again in the same commit, and returns the grant with the new balance. The client
+  chooses `grant_id`: a new grant is a 201, the same grant again is a 200 and grants nothing more,
+  and the id reused for anything else is a 409. A token that is not a hub admin's is a 403.
+- **`billing-admin grant` takes `--id UUID`** and makes its grant the same way as the endpoint.
+  A re-run with the same id and content grants nothing more and says so; the id reused for
+  anything else is refused. Without `--id` it behaves as before.
 - **`billing-admin recharge` reports progress after each batch,** on stderr: the events seen so far,
   the elapsed time and the rate. The final report on stdout is unchanged.
 - **New: `billing-admin settle`**, the go-live sweep (T16). It works out every known workspace's
