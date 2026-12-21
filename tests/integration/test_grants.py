@@ -245,7 +245,7 @@ def test_grant_under_one_id_from_two_sessions_at_once_is_recorded_once(committin
     workspace = "concurrent-grant-workspace"
     grant = {"grant_id": grant_id, "workspace": workspace, "credits": Decimal(250), "reason": "welcome credits"}
 
-    def grant_in_its_own_session() -> tuple[UUID, str, Decimal, str, bool]:
+    def grant_in_its_own_session() -> tuple[UUID, str, Decimal, str | None, bool]:
         with Session(committing_engine) as session:
             transaction, created = models.grant_credits(session, **grant)
             session.commit()
