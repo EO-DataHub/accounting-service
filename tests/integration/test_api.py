@@ -751,6 +751,7 @@ EVERY_ROUTE = {
     "GET /workspaces/{workspace}/accounting/allowance",
     "PUT /workspaces/{workspace}/accounting/allowance",
     "DELETE /workspaces/{workspace}/accounting/allowance",
+    "PUT /workspaces/{workspace}/accounting/grants/{grant_id}",
     "GET /workspaces/{workspace}/accounting/ledger",
     "GET /workspaces/{workspace}/accounting/ledger/{transaction}",
     "GET /accounts/{account_id}/accounting/usage-data",
