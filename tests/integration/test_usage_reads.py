@@ -249,7 +249,7 @@ class TestUsageAcrossEveryWorkspace:
 
         response = client.get("/accounting/usage-data")
 
-        assert response.status_code == 401
+        assert response.status_code == 403
         assert response.json() == {"detail": "Must be a hub admin"}
 
 

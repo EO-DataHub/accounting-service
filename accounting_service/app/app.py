@@ -42,11 +42,13 @@ from accounting_service.models import (
     BillingItem,
     CreditLedgerTransaction,
     DefaultAllowanceChange,
+    GrantConflictError,
     NoOverrideError,
     PagingCursorNotFound,
     PricingPolicy,
     UsageRow,
     credit_standing,
+    grant_credits,
     settle_credit_status,
     workspace_summaries,
 )
@@ -61,6 +63,8 @@ from .models import (
     CreditBalanceAPIResult,
     DefaultAllowanceAPIResult,
     DefaultAllowanceRequest,
+    GrantAPIResult,
+    GrantRequest,
     LedgerQuery,
     LedgerTransactionAPIResult,
     NoQuery,
@@ -300,6 +304,59 @@ def set_default_allowance(
     session.commit()
 
     return DefaultAllowanceAPIResult(allowance=DefaultAllowanceChange.current(session))
+
+
+@app.put(
+    "/workspaces/{workspace}/accounting/grants/{grant_id}",
+    summary="Grant credits to a workspace",
+    status_code=HTTPStatus.CREATED,
+    responses={
+        HTTPStatus.OK: {"model": GrantAPIResult, "description": "The grant was already made; nothing changed."},
+        HTTPStatus.FORBIDDEN: {"description": "The caller is not a hub admin."},
+        HTTPStatus.CONFLICT: {"description": "The grant id already names a different ledger transaction."},
+    },
+)
+def grant_workspace_credits(
+    session: SessionDep,
+    workspace: Annotated[
+        str,
+        Path(
+            title="EO DataHub workspace name",
+            description="The workspace to grant credits to.",
+            examples=["my-workspace"],
+        ),
+    ],
+    grant_id: Annotated[
+        UUID,
+        Path(
+            title="Grant ID",
+            description=(
+                "Chosen by the client, so a retried request grants once. Reusing it for a different grant is a 409."
+            ),
+            examples=["456e15d1-d01b-4060-8b7b-85b93ecbf050"],
+        ),
+    ],
+    body: GrantRequest,
+    actor: ActorDep,
+    response: Response,
+) -> GrantAPIResult:
+    """Grants credits to a workspace, and returns the grant with the workspace's new balance.
+
+    Hub admins only. 201 when the grant is made. Repeating it with the same id and content is a
+    200 that returns the same grant and changes nothing. The balance in a repeat's response is
+    the workspace's balance now, not its balance just after the original grant.
+    """
+    try:
+        transaction, created = grant_credits(session, grant_id, workspace, body.credits, body.reason, created_by=actor)
+    except GrantConflictError as e:
+        raise HTTPException(status_code=HTTPStatus.CONFLICT, detail=str(e)) from None
+
+    if created:
+        session.commit()
+    else:
+        response.status_code = HTTPStatus.OK
+
+    return GrantAPIResult.of(transaction, CreditLedgerTransaction.balance(session, workspace))
 
 
 @app.get(

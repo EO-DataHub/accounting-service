@@ -305,7 +305,7 @@ class TestAccess:
 
         response = client.get("/accounting/workspaces")
 
-        assert response.status_code == 401
+        assert response.status_code == 403
         assert response.json() == {"detail": "Must be a hub admin"}
 
     def test_a_parameter_is_rejected_rather_than_ignored(self, client: TestClient) -> None:

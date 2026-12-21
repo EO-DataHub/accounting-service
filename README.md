@@ -57,6 +57,8 @@ uv run python -m dev.local_token --member workspace1 --owner workspace2
 
 `--hub-admin` passes every check. Use `--member`, `--admin` and `--owner` (each repeatable) and `--billing-account` to test the narrower tiers. These tokens are unsigned, so the real API refuses them.
 
+A missing or invalid token, or one that names no user where a write needs one, is a 401. A valid token that is not allowed what it asks for is a 403: for example, a token with no access to the workspace it reads, or one that is not a hub admin's on a hub-admin-only write.
+
 To verify tokens locally, set `KEYCLOAK_BASE_URL` to a deployed platform (for example `https://test.eodatahub.org.uk`), run `make run-verified`, and use a real token from that platform.
 
 ## Database migrations
@@ -208,7 +210,13 @@ A workspace drops off the list once it has a grant. If the loop fails partway, r
 uv run billing-admin grant --workspace my-workspace --amount 1000 --reason "Pilot allocation"
 ```
 
-The reason is recorded on the transaction. A grant is not idempotent, so running the command twice grants twice.
+The reason is recorded on the transaction. Add `--by UUID` to record which hub admin made the grant. Without `--id`, a grant is not idempotent, so running the command twice grants twice. To make a re-run safe, choose the grant's id yourself:
+
+```commandline
+uv run billing-admin grant --workspace my-workspace --amount 1000 --reason "Pilot allocation" --id 456e15d1-d01b-4060-8b7b-85b93ecbf050
+```
+
+Run again with the same id, workspace, amount and reason, it exits 0, says the grant was already made, and grants nothing more. An id already used for a different grant or another transaction is refused.
 
 ### Set a workspace's pricing category
 
@@ -234,6 +242,8 @@ uv run billing-admin set-allowance --default 150 --reason "Agreed at review"
 ```
 
 Add `--by UUID` to record which hub admin made the change. `uv run billing-admin allowance my-workspace` shows the allowance in force and every change to it. The API has the same writes for a `hub_admin`: `PUT` and `DELETE /workspaces/{workspace}/accounting/allowance`, and `PUT /accounting/allowance/default`.
+
+The API grants credits too: `PUT /workspaces/{workspace}/accounting/grants/{grant_id}` with `{"credits": "1000", "reason": "Pilot allocation"}`. It makes the same grant as `billing-admin grant`, records the token's `sub` as who made it, and returns the grant with the workspace's new balance. The client chooses `grant_id`, a UUID, so a retry is safe: a new grant is a 201, and the same request again is a 200 with the same grant and nothing more granted. Reusing the id for a different workspace, amount or reason, or for a transaction that is not a grant, is a 409. `credits` must be a decimal string greater than zero and `reason` must not be blank, or it is a 422. There is no upper limit on one grant. A token that is not a hub admin's is a 403, as for every other refusal, and a missing or invalid token is a 401. A repeat returns the workspace's balance now, not its balance just after the original grant.
 
 ### Follow a workspace's credit status
 

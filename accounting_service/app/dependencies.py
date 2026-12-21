@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from datetime import UTC, datetime
+from http import HTTPStatus
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -82,7 +83,7 @@ def pricing_instant(
         return datetime.now(UTC)
 
     if not is_hub_admin(token_payload):
-        raise HTTPException(status_code=401, detail="'at' is restricted to hub admins")
+        raise HTTPException(status_code=HTTPStatus.FORBIDDEN, detail="'at' is restricted to hub admins")
 
     return at
 

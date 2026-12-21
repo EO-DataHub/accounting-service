@@ -675,6 +675,76 @@ class DefaultAllowanceRequest(BaseModel):
     reason: Reason
 
 
+class GrantRequest(BaseModel):
+    """A hub admin granting credits to a workspace."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    credits: Annotated[
+        Decimal,
+        Field(
+            gt=0,
+            allow_inf_nan=False,
+            description="Credits to add, as an exact decimal string. Greater than zero.",
+            examples=["250"],
+        ),
+    ]
+    reason: Annotated[
+        str,
+        Field(
+            pattern=NOT_BLANK,
+            description="Why the credits are granted. Recorded on the ledger transaction for the audit log.",
+            examples=["Welcome credits"],
+        ),
+    ]
+
+
+class GrantAPIResult(BaseModel):
+    """A grant of credits to a workspace, and the workspace's balance after it."""
+
+    uuid: Annotated[
+        UUID,
+        Field(
+            description="The grant's id: the one the client chose, and the ledger transaction's id.",
+            examples=["456e15d1-d01b-4060-8b7b-85b93ecbf050"],
+        ),
+    ]
+    workspace: Annotated[str, Field(description="The workspace granted the credits", examples=["my-workspace"])]
+    credits: Annotated[
+        ExactDecimal, Field(description="Credits granted, as an exact decimal string.", examples=["250"])
+    ]
+    reason: Annotated[str, Field(description="Why the credits were granted.", examples=["Welcome credits"])]
+    created_by: Annotated[
+        UUID | None,
+        Field(
+            description="The hub admin who made the grant. Null for a grant made without one recorded.",
+            examples=["6a0f5b3e-8c1d-4e2a-9b7f-3d5c1e9a2b40"],
+        ),
+    ]
+    occurred_at: Annotated[
+        UtcTimestamp, Field(description="When the grant was made.", examples=["2026-12-21T13:34:22Z"])
+    ]
+    balance: Annotated[
+        ExactDecimal,
+        Field(
+            description="The workspace's credit balance now, as an exact decimal string.",
+            examples=["989.2"],
+        ),
+    ]
+
+    @classmethod
+    def of(cls, transaction: CreditLedgerTransaction, balance: Decimal) -> "GrantAPIResult":
+        return cls(
+            uuid=transaction.uuid,
+            workspace=transaction.workspace,
+            credits=transaction.credits,
+            reason=transaction.reason or "",
+            created_by=transaction.created_by,
+            occurred_at=transaction.occurred_at_utc,
+            balance=balance,
+        )
+
+
 class WorkspaceSummaryAPIResult(BaseModel):
     """One workspace in the hub-admin list: who it is billed to, what it is priced under, and
     what it holds (T23).

@@ -24,7 +24,7 @@ from fastapi.testclient import TestClient
 
 # noinspection PyPackageRequirements
 from pulsar import Message
-from sqlalchemy import Connection, event
+from sqlalchemy import Connection, Engine, create_engine, event, text
 from sqlalchemy.orm import Session, sessionmaker
 from testcontainers.community.postgres import PostgresContainer
 
@@ -92,6 +92,45 @@ def db_schema(postgres_container: PostgresContainer) -> None:
         check=False,
     )
     assert result.returncode == 0, f"alembic upgrade head failed:\n{result.stdout}\n{result.stderr}"
+
+
+@contextmanager
+def migrated_database(postgres_container: PostgresContainer, name: str) -> Iterator[Engine]:
+    """An engine on a database of its own in the session's container, migrated to head.
+
+    For tests whose transactions must really commit, which the rolled-back `db_connection`
+    cannot hold. The database is dropped on exit, so whatever was committed goes with it.
+    """
+    host = postgres_container.get_container_host_ip()
+    port = str(postgres_container.get_exposed_port(5432))
+    user = postgres_container.username
+    password = postgres_container.password
+    address = f"postgresql+psycopg://{user}:{password}@{host}:{port}"
+
+    admin = create_engine(f"{address}/{postgres_container.dbname}", isolation_level="AUTOCOMMIT")
+    with admin.connect() as connection:
+        connection.execute(text(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)"))
+        connection.execute(text(f"CREATE DATABASE {name}"))
+
+    env = dict(os.environ) | {"SQL_DATABASE": name, "SQL_HOST": host, "SQL_PORT": port}
+    result = subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "head"],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, f"alembic upgrade head failed:\n{result.stdout}\n{result.stderr}"
+
+    engine = create_engine(f"{address}/{name}")
+    try:
+        yield engine
+    finally:
+        engine.dispose()
+        with admin.connect() as connection:
+            connection.execute(text(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)"))
+        admin.dispose()
 
 
 @pytest.fixture

@@ -139,14 +139,14 @@ class TestWorkspaceAuthz:
         with pytest.raises(HTTPException) as raised:
             workspace_authz(workspace, token, min_tier)
 
-        assert raised.value.status_code == 401
+        assert raised.value.status_code == 403
 
     def test_member_is_the_default_minimum(self) -> None:
         """Most endpoints take the default, so it needs to be the permissive one."""
         assert workspace_authz("workspace1", TOKEN_MEMBER) == "workspace1"
 
     def test_no_access_and_insufficient_tier_report_differently(self) -> None:
-        """Both are 401, but the messages distinguish the two for whoever is debugging."""
+        """Both are 403, but the messages distinguish the two for whoever is debugging."""
         with pytest.raises(HTTPException) as stranger:
             workspace_authz("workspace1", TOKEN_STRANGER, MinTier.MEMBER)
 
@@ -165,7 +165,7 @@ class TestHubAdminAuthz:
         with pytest.raises(HTTPException) as raised:
             hub_admin_authz(token)
 
-        assert raised.value.status_code == 401
+        assert raised.value.status_code == 403
 
 
 class TestAccountAuthz:
@@ -179,7 +179,7 @@ class TestAccountAuthz:
         with pytest.raises(HTTPException) as raised:
             account_authz(uuid4(), TOKEN_MEMBER)
 
-        assert raised.value.status_code == 401
+        assert raised.value.status_code == 403
 
     def test_hub_admin_reaches_any_account(self) -> None:
         account = uuid4()

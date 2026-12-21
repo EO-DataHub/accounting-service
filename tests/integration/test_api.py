@@ -443,7 +443,7 @@ def test_skus_api_returns_404_for_unknown_item(db_session: Session, client: Test
     ("claims", "expected_status"),
     [
         pytest.param(TOKEN_MEMBER, 200, id="a-member-gets-through"),
-        pytest.param(TOKEN_STRANGER, 401, id="a-stranger-does-not"),
+        pytest.param(TOKEN_STRANGER, 403, id="a-stranger-does-not"),
     ],
 )
 def test_usage_data_is_behind_the_workspace_dependency(
@@ -475,7 +475,7 @@ def test_account_usage_data_is_behind_the_account_dependency(
 
     response = client.get(f"/accounts/{uuid.uuid4()}/accounting/usage-data", headers=AUTH_HEADERS)
 
-    assert response.status_code == 401
+    assert response.status_code == 403
 
 
 def test_prices_api_returns_the_rates_of_the_policy_in_force(db_session: Session, client: TestClient) -> None:
@@ -555,7 +555,7 @@ class TestReadingThePricesAtAnInstant:
 
         response = client.get("/accounting/prices?at=2024-06-01T00:00:00Z", headers=AUTH_HEADERS)
 
-        assert response.status_code == 401
+        assert response.status_code == 403
         assert response.json() == {"detail": "'at' is restricted to hub admins"}
 
 
@@ -723,7 +723,7 @@ class TestReadingThePolicyAtAnInstant:
 
         response = client.get("/accounting/pricing-policy?at=2024-06-01T00:00:00Z", headers=AUTH_HEADERS)
 
-        assert response.status_code == 401
+        assert response.status_code == 403
         assert response.json() == {"detail": "'at' is restricted to hub admins"}
 
     def test_the_read_without_it_is_open_to_any_token(
@@ -751,6 +751,7 @@ EVERY_ROUTE = {
     "GET /workspaces/{workspace}/accounting/allowance",
     "PUT /workspaces/{workspace}/accounting/allowance",
     "DELETE /workspaces/{workspace}/accounting/allowance",
+    "PUT /workspaces/{workspace}/accounting/grants/{grant_id}",
     "GET /workspaces/{workspace}/accounting/ledger",
     "GET /workspaces/{workspace}/accounting/ledger/{transaction}",
     "GET /accounts/{account_id}/accounting/usage-data",

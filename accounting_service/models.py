@@ -1622,6 +1622,7 @@ class CreditLedgerTransaction(SQLModel, table=True):
         reason: str,
         created_by: UUID | None = None,
         occurred_at: datetime | None = None,
+        uuid: UUID | None = None,
     ) -> Self:
         """Add credits to a workspace's pool.
 
@@ -1633,11 +1634,13 @@ class CreditLedgerTransaction(SQLModel, table=True):
         the audit log has nothing to show but the reason somebody gave.
 
         Not idempotent: two identical grants are two grants, because unlike a redelivered
-        billing event there is no natural key saying they are the same act.
+        billing event there is no natural key saying they are the same act. A caller that has
+        one passes it as `uuid`; `grant_credits` does, and turns a repeat into a no-op.
 
         Does not commit.
         """
         transaction = cls(
+            uuid=uuid or uuid4(),
             workspace=workspace,
             transaction_type=TransactionType.GRANT,
             credits=credits,
@@ -2042,6 +2045,72 @@ def settle_credit_status(session: Session, workspaces: Iterable[str]) -> list[Cr
             recorded.append(transition)
 
     return recorded
+
+
+class GrantConflictError(ValueError):
+    """A grant id that already names a ledger transaction other than the grant asked for."""
+
+
+def _same_grant(existing: CreditLedgerTransaction, workspace: str, credits: Decimal, reason: str) -> bool:
+    return (
+        existing.transaction_type == TransactionType.GRANT
+        and existing.workspace == workspace
+        and existing.credits == credits
+        and existing.reason == reason
+    )
+
+
+def grant_credits(
+    session: Session,
+    grant_id: UUID,
+    workspace: str,
+    credits: Decimal,
+    reason: str,
+    created_by: UUID | None = None,
+) -> tuple[CreditLedgerTransaction, bool]:
+    """Grant credits under a caller-chosen id, once, and settle the workspace's credit status.
+
+    Returns the grant and whether this call recorded it. If `grant_id` already names a grant of
+    the same credits to the same workspace for the same reason, that grant is returned and
+    nothing is written, so a retried request grants once. If it names any other transaction,
+    raises `GrantConflictError`. Does not commit.
+
+    The id is the ledger row's primary key, so two concurrent grants under one id cannot both
+    land: the second insert waits for the first to commit, fails inside its savepoint, and
+    re-reads what the first wrote.
+    """
+
+    def existing() -> CreditLedgerTransaction | None:
+        return session.execute(
+            select(CreditLedgerTransaction).where(col(CreditLedgerTransaction.uuid) == grant_id)
+        ).scalar_one_or_none()
+
+    found = existing()
+
+    if found is None:
+        try:
+            with session.begin_nested():
+                transaction = CreditLedgerTransaction.record_grant(
+                    session,
+                    workspace=workspace,
+                    credits=credits,
+                    reason=reason,
+                    created_by=created_by,
+                    uuid=grant_id,
+                )
+        except IntegrityError:
+            session.expire_all()
+            found = existing()
+            if found is None:
+                raise
+        else:
+            settle_credit_status(session, [workspace])
+            return transaction, True
+
+    if not _same_grant(found, workspace, credits, reason):
+        raise GrantConflictError(f"Grant id {grant_id} already names a different ledger transaction")
+
+    return found, False
 
 
 def credit_status_transitions(session: Session, workspace: str) -> Sequence[CreditStatusTransition]:
